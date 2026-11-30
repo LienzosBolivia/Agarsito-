@@ -4300,6 +4300,7 @@ useComposite.onclick=()=>{
 function busy(value) {
   const completed=editorBusy && !value;
   editorBusy = value;
+  refreshHistoryButtons();
   if (completed) saveLatestWork();
   openOriginalEdge.hidden = !workingPhoto;
   openOriginalEdge.disabled = value;
@@ -4348,6 +4349,7 @@ picker.onchange = () => {
   }
   draftBackground=undefined;
   background.value='';
+  resetWorkspaceHistory();
   setWorkingPhoto(file,file.name || 'Foto original');
   selectWorkspaceTool('frame');
   saveLatestWork();
@@ -4694,6 +4696,14 @@ workspaceBody.append(stage,tools);
 const footer = document.createElement('footer');
 footer.className = 'editor-footer';
 const actions = document.createElement('div');
+const undoWorkspace=document.createElement('button');
+undoWorkspace.type='button';
+undoWorkspace.textContent='Deshacer';
+undoWorkspace.disabled=true;
+const redoWorkspace=document.createElement('button');
+redoWorkspace.type='button';
+redoWorkspace.textContent='Rehacer';
+redoWorkspace.disabled=true;
 const saveWorkspace = document.createElement('button');
 saveWorkspace.textContent = 'Guardar avance';
 const exportWorkspace = document.createElement('button');
@@ -4704,7 +4714,7 @@ lockSliders.id='lock-sliders';
 lockSliders.setAttribute('aria-label','Bloquear deslizadores');
 const workspaceStatus = document.createElement('p');
 workspaceStatus.setAttribute('role','status');
-actions.append(saveWorkspace,exportWorkspace,lockSliders);
+actions.append(undoWorkspace,redoWorkspace,saveWorkspace,exportWorkspace,lockSliders);
 footer.append(actions,workspaceStatus);
 
 const fineControls = fine.closest('p');
@@ -4891,9 +4901,94 @@ function latestWork() {
   };
 }
 
-function saveLatestWork() {
+const historyLimit=5;
+let historyCurrent,historyPast=[],historyFuture=[],movingHistory=false,historyRecordScheduled=false,historyGeneration=0;
+const historyBlobIds=new WeakMap();
+let historyBlobSequence=0;
+function historyBlobKey(blob) {
+  if(!blob) return 0;
+  if(!historyBlobIds.has(blob)) historyBlobIds.set(blob,++historyBlobSequence);
+  return historyBlobIds.get(blob);
+}
+function historyKey(draft) {
+  const {frame,restoration}=draft;
+  const frameChanged=frame && (frame.fill || frame.values.slice(2).join(',')!=='50,50,100,0' ||
+    frame.values[0]!=='20,27' || frame.values[1]!=='portrait');
+  return JSON.stringify([
+    ...[draft.photo,draft.cutout,draft.composedResult,draft.meshResult,draft.background].map(historyBlobKey),
+    !!draft.cutoutActive,!!draft.backgroundColorIsolated,
+    frameChanged ? [frame.source,frame.values,historyBlobKey(frame.fill)] : null,
+    draft.colors,
+    restoration ? [historyBlobKey(restoration.data.png),restoration.strength,restoration.variant] : null,
+    draft.strokes,draft.eraseStrokes
+  ]);
+}
+function historySnapshot() {
+  const draft=latestWork();
+  return {...draft,strokes:JSON.parse(JSON.stringify(draft.strokes)),eraseStrokes:JSON.parse(JSON.stringify(draft.eraseStrokes))};
+}
+function refreshHistoryButtons() {
+  undoWorkspace.disabled=editorBusy || restoringDraft || movingHistory || !historyPast.length;
+  redoWorkspace.disabled=editorBusy || restoringDraft || movingHistory || !historyFuture.length;
+}
+function resetWorkspaceHistory() {
+  historyGeneration++;
+  historyPast=[];
+  historyFuture=[];
+  historyCurrent=undefined;
+  refreshHistoryButtons();
+}
+function rememberWorkspaceChange() {
+  if(!workingPhoto || editorBusy || restoringDraft || movingHistory) return;
+  const draft=historySnapshot();
+  const key=historyKey(draft);
+  if(historyCurrent && key===historyCurrent.key) return;
+  if(historyCurrent){
+    historyPast.push(historyCurrent.draft);
+    if(historyPast.length>historyLimit) historyPast.shift();
+    historyFuture=[];
+  }
+  historyCurrent={draft,key};
+  refreshHistoryButtons();
+}
+function scheduleHistoryRecord() {
+  if(historyRecordScheduled || movingHistory) return;
+  historyRecordScheduled=true;
+  const generation=historyGeneration;
+  queueMicrotask(()=>{
+    historyRecordScheduled=false;
+    if(generation===historyGeneration) rememberWorkspaceChange();
+  });
+}
+async function moveWorkspaceHistory(forward) {
+  if(editorBusy || restoringDraft || movingHistory) return;
+  rememberWorkspaceChange();
+  const source=forward ? historyFuture : historyPast;
+  const target=source.pop();
+  if(!target || !historyCurrent) return;
+  const destination=forward ? historyPast : historyFuture;
+  destination.push(historyCurrent.draft);
+  if(destination.length>historyLimit) destination.shift();
+  movingHistory=true;
+  refreshHistoryButtons();
+  try {
+    await recoverWork(target);
+    const draft=historySnapshot();
+    historyCurrent={draft,key:historyKey(draft)};
+    workspaceStatus.textContent=forward ? 'Cambio rehecho.' : 'Cambio deshecho.';
+  } finally {
+    movingHistory=false;
+    refreshHistoryButtons();
+    saveLatestWork(true);
+  }
+}
+undoWorkspace.onclick=()=>moveWorkspaceHistory(false);
+redoWorkspace.onclick=()=>moveWorkspaceHistory(true);
+
+function saveLatestWork(skipHistory=false) {
   clearTimeout(autosaveTimer);
   if (!workingPhoto || restoringDraft || editorBusy) return;
+  if(skipHistory!==true) scheduleHistoryRecord();
   editCheckpoint(latestWork()).then(()=>{
     resumeEdit.hidden=false;
     if (storageNotice.dataset.failed) {
@@ -4922,6 +5017,7 @@ async function recoverWork(draft) {
   if (!draft?.photo || editorBusy || restoringDraft) return;
   restoringDraft=true;
   try {
+    background.value='';
     setWorkingPhoto(draft.photo,'Avance recuperado',true);
     busy(true);
     if (draft.cutout) showCutout(draft.cutout);
@@ -4942,11 +5038,11 @@ async function recoverWork(draft) {
         }
       }
       if (draft.meshResult) showMesh(draft.meshResult,draft.meshPreviewBlob);
-      strokes=draft.strokes || [];
+      strokes=JSON.parse(JSON.stringify(draft.strokes || []));
       marking=!!draft.marking;
       refreshHairControls();
       if (draft.eraseMode && cutoutBlob) {
-        eraseStrokes=draft.eraseStrokes || [];
+        eraseStrokes=JSON.parse(JSON.stringify(draft.eraseStrokes || []));
         setEraseMode(true);
       }
       if (draft.frame) {
@@ -4985,6 +5081,8 @@ async function recoverWork(draft) {
   } finally {
     busy(false);
     restoringDraft=false;
+    if(!movingHistory) rememberWorkspaceChange();
+    refreshHistoryButtons();
     syncWorkspaceView();
   }
 }
@@ -4993,7 +5091,12 @@ editCheckpoint().then(draft=>{
   if (!workingPhoto && draft) return recoverWork(draft);
 }).catch(storageProblem);
 resumeEdit.onclick=async()=>{
-  try { await recoverWork(await editCheckpoint()); }
+  try {
+    const draft=await editCheckpoint();
+    if(!draft || editorBusy || restoringDraft || movingHistory) return;
+    resetWorkspaceHistory();
+    await recoverWork(draft);
+  }
   catch(error) { storageProblem(error); }
 };
 
