@@ -1,3 +1,4 @@
+import {choosePromptMask} from './selection-mask.js?v=2';
 import {env,SamModel,AutoProcessor,RawImage,Tensor} from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.0';
 env.allowLocalModels=false;
 env.backends.onnx.wasm.numThreads=1;
@@ -25,7 +26,7 @@ self.onmessage=async({data})=>{
     const masks=await processor.post_process_masks(output.pred_masks,processed.original_sizes,processed.reshaped_input_sizes);
     const mask=RawImage.fromTensor(masks[0][0]);
     const scores=output.iou_scores.data;
-    let best=0;for(let i=1;i<scores.length;i++) if(scores[i]>scores[best]) best=i;
+    const best=choosePromptMask(mask.data,scores,mask.width,mask.height,data.points);
     const alpha=new Uint8Array(mask.width*mask.height);
     for(let i=0;i<alpha.length;i++) alpha[i]=mask.data[scores.length*i+best] ? 255:0;
     self.postMessage({alpha,width:mask.width,height:mask.height},[alpha.buffer]);
