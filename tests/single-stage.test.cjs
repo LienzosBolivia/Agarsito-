@@ -2,47 +2,62 @@ const assert=require('node:assert/strict');
 const vm=require('node:vm');
 const fs=require('node:fs');
 (async()=>{
- const observers=[];let workerCount=0,terminated=0;
+ const observers=[],workers=[],timers=[],outputs=[];let terminated=0,paintCount=0;
  class Node {
   constructor(tag='DIV'){this.tagName=tag;this.style={};this.children=[];this.width=1;this.height=1;this.disabled=false;}
   append(child){this.children.push(child);}
   setAttribute(){}
   removeAttribute(){}
+  setPointerCapture(){}
   querySelector(selector){return this.nodes?.[selector];}
   getBoundingClientRect(){return {left:10,top:20,width:300,height:400};}
-  getContext(){return {clearRect(){},drawImage(){},save(){},restore(){},getImageData(){return {data:new Uint8Array(4)};}};}
-  async convertToBlob(){return new Blob(['png']);}
+  getContext(){return {clearRect(){},drawImage(){},save(){},restore(){},beginPath(){},moveTo(){},lineTo(){},stroke(){},arc(){},fill(){paintCount++;},
+   createImageData(w,h){return {data:new Uint8Array(w*h*4)};},putImageData(){},
+   getImageData(x,y,w,h){const data=new Uint8Array(w*h*4);for(let i=3;i<data.length;i+=4)data[i]=255;return {data};}};}
+  async convertToBlob(){outputs.push([this.width,this.height]);return new Blob(['png']);}
   addEventListener(){}
  }
- const ids=['start','stop','mode','brush','clear-area','reset','status','save','full'];
+ const ids=['start','area','mode','brush','clear-area','reset','status','save'];
  const panel=new Node();panel.nodes=Object.fromEntries(ids.map(id=>['#object-'+id,new Node()]));
+ panel.nodes['#object-mode'].value='paint';panel.nodes['#object-brush'].value='8';
  const image=new Node('IMG');image.naturalWidth=3000;image.naturalHeight=4000;image.src='blob:active';
  const view=new Node('FIGURE');view.nodes={img:image};
  const stage=new Node();stage.nodes={'.stage-view.is-active':view};stage.clientLeft=stage.clientTop=0;
- class Worker {constructor(){workerCount++;}postMessage(){this.onmessage({data:{ready:true}});}terminate(){terminated++;}}
+ class Worker {constructor(){workers.push(this);}postMessage(data){this.message=data;}terminate(){terminated++;}}
  class Observer {constructor(callback){this.callback=callback;observers.push(this);}observe(){}}
  const context=vm.createContext({console,Blob,URL,Uint8Array,Math,Number,Worker,stage,
   editorBusy:false,eraseMode:false,workspaceTab:'cut',cutoutBlob:undefined,workingPhoto:new Blob(['photo']),
   document:{createElement:tag=>tag==='section'?panel:new Node(tag.toUpperCase()),getElementById:()=>new Node()},
   OffscreenCanvas:class extends Node {constructor(w,h){super('CANVAS');this.width=w;this.height=h;}},
   MutationObserver:Observer,ResizeObserver:Observer,requestAnimationFrame:fn=>fn(),window:{addEventListener(){}},
-  createImageBitmap(){throw Error('No debe crear otra imagen completa');}
+  setTimeout:(fn,delay)=>timers.push({fn,delay}),createImageBitmap(){throw Error('No debe crear otra imagen completa');}
  });
- let code=fs.readFileSync('object-selector.js','utf8').replace(/^import .*\n/,'').replaceAll('import.meta.url',JSON.stringify('https://test/editor/object-selector.js'));
+ vm.runInContext(fs.readFileSync('selection-mask.js','utf8').replaceAll('export function','function'),context);
+ const code=fs.readFileSync('object-selector.js','utf8').replace(/^import .*\n/,'').replaceAll('import.meta.url',JSON.stringify('https://test/editor/object-selector.js'));
  vm.runInContext(code,context);
- assert(!panel.innerHTML.includes('<canvas'),'No debe insertar una segunda vista en el panel');
- assert.equal(stage.children.length,1);
- await panel.nodes['#object-start'].onclick();
- assert.equal(workerCount,1);
+ assert(!panel.innerHTML.includes('<canvas'));assert(!panel.innerHTML.includes('object-stop'));assert(!panel.innerHTML.includes('object-full'));
+ panel.nodes['#object-area'].onclick();assert.equal(workers.length,0,'El pincel no debe cargar la IA');
  const overlay=stage.children[0],canvas=overlay.children[0];
- assert.equal(overlay.style.display,'block');
- assert.equal(canvas.width,768);assert.equal(canvas.height,1024);
- assert.equal(canvas.style.width,'300px');assert.equal(canvas.style.height,'400px');
- context.workspaceTab='frame';observers[0].callback();
- assert.equal(terminated,1);assert.equal(overlay.style.display,'none');
- assert.equal(canvas.width,1);assert.equal(canvas.height,1);
- context.workspaceTab='cut';await panel.nodes['#object-start'].onclick();
- panel.nodes['#object-stop'].onclick();assert.equal(terminated,2);
- assert.equal(canvas.width,1);assert.equal(panel.nodes['#object-stop'].disabled,true);
- console.log('OK: única imagen principal, sin ImageBitmap adicional, máscara reducida y liberación al salir/cerrar.');
+ assert.equal(canvas.width,768);assert.equal(canvas.height,1024);assert.equal(canvas.style.width,'300px');
+ const event={clientX:100,clientY:100,pointerId:1,preventDefault(){}};
+ canvas.onpointerdown(event);await canvas.onpointerup();assert(paintCount>0,'Pincel disponible antes de cargar');
+ await panel.nodes['#object-start'].onclick();assert.equal(workers.length,1);
+ assert.equal(panel.nodes['#object-start'].disabled,true);assert.equal(panel.nodes['#object-mode'].disabled,false);assert.equal(panel.nodes['#object-brush'].disabled,false);
+ assert.equal(vm.runInContext('hasArea',context),true,'La carga conserva el área');
+ const before=paintCount;canvas.onpointerdown(event);canvas.onpointermove(event);await canvas.onpointerup();assert(paintCount>before,'Pincel disponible durante carga');
+ workers[0].onmessage({data:{ready:true}});
+ panel.nodes['#object-mode'].value='1';canvas.onpointerdown(event);
+ assert.equal(workers[0].message.points.length,1);
+ const alpha=new Uint8Array(768*1024);alpha[100*768+100]=255;
+ await workers[0].onmessage({data:{alpha,width:768,height:1024}});
+ assert.deepEqual(outputs.at(-1),[3000,4000],'El PNG siempre conserva dimensiones originales');
+ assert.equal(panel.nodes['#object-save'].hidden,false);
+ panel.nodes['#object-save'].onclick({preventDefault(){throw Error('Descarga válida bloqueada');}});
+ const cleanup=timers.find(t=>t.delay===0);assert(cleanup);cleanup.fn();
+ assert.equal(terminated,1);assert.equal(overlay.style.display,'none');assert.equal(canvas.width,1);assert.equal(panel.nodes['#object-save'].hidden,true);
+ assert.equal(vm.runInContext('modelReady || loadingModel || !!image || !!mask',context),false);
+ panel.nodes['#object-area'].onclick();await panel.nodes['#object-start'].onclick();
+ context.workspaceTab='frame';observers[0].callback();assert.equal(terminated,2);assert.equal(canvas.width,1);
+ for(const t of timers.filter(t=>t.delay===60000))t.fn();
+ console.log('OK: pincel antes/durante carga, marcas conservadas, imagen única, PNG de tamaño original y liberación al descargar/salir.');
 })();
