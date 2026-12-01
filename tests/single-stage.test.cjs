@@ -34,12 +34,14 @@ const fs=require('node:fs');
  class Worker {constructor(){workers.push(this);}postMessage(data){this.message=data;}terminate(){terminated++;}}
  class Observer {constructor(callback){this.callback=callback;observers.push(this);}observe(){}}
  const context=vm.createContext({console,Blob,URL,Uint8Array,Math,Number,Worker,stage,
-  openEditDatabase:db,editDatabase:Promise.resolve(db),editorBusy:false,eraseMode:false,workspaceTab:'cut',cutoutBlob:undefined,workingPhoto:new Blob(['photo']),
-  document:{createElement:tag=>tag==='section'?panel:new Node(tag.toUpperCase()),getElementById:()=>new Node()},
+  openEditDatabase:db,editDatabase:Promise.resolve(db),restoringDraft:false,workspaceStatus:new Node(),undoWorkspace:new Node(),redoWorkspace:new Node(),queueMicrotask,saveLatestWork(){},latestWork(){return {photo:context.workingPhoto,colors:[],strokes:[],eraseStrokes:[]};},recoverWork(){throw Error('Una acción SAM no debe recargar la foto');},editorBusy:false,eraseMode:false,workspaceTab:'cut',cutoutBlob:undefined,workingPhoto:new Blob(['photo']),
+  document:{createElement:tag=>tag==='section'?panel:new Node(tag.toUpperCase()),getElementById:()=>new Node(),addEventListener(){}},
   OffscreenCanvas:class extends Node {constructor(w,h){super('CANVAS');this.width=w;this.height=h;}},
   MutationObserver:Observer,ResizeObserver:Observer,requestAnimationFrame:fn=>fn(),window:{addEventListener(){}},
   setTimeout:(fn,delay)=>timers.push({fn,delay}),createImageBitmap(){throw Error('No debe crear otra imagen completa');}
  });
+ const historyCode=fs.readFileSync('index.html','utf8').split('let selectionHistoryController,pendingRecoveredSelection;')[1].split('function saveLatestWork(')[0];
+ vm.runInContext('let selectionHistoryController,pendingRecoveredSelection;'+historyCode,context);
  vm.runInContext(fs.readFileSync('selection-mask.js','utf8').replaceAll('export function','function'),context);
  const code=fs.readFileSync('object-selector.js','utf8').replace(/^import .*\n/,'').replaceAll('import.meta.url',JSON.stringify('https://test/editor/object-selector.js'));
  vm.runInContext(code,context);
@@ -60,6 +62,23 @@ const fs=require('node:fs');
  await workers[0].onmessage({data:{alpha,width:768,height:1024}});
  assert.deepEqual(outputs.at(-1),[3000,4000],'El PNG siempre conserva dimensiones originales');
  assert.equal(panel.nodes['#object-save'].hidden,false);
+ const workerTotal=workers.length;
+ await context.undoWorkspace.onclick();
+ assert.equal(vm.runInContext('points.length',context),0);
+ assert.equal(vm.runInContext('!!mask',context),false);
+ await context.redoWorkspace.onclick();
+ assert.equal(vm.runInContext('points.length',context),1);
+ assert.equal(vm.runInContext('mask.alpha[100*768+100]',context),255);
+ assert.equal(workers.length,workerTotal,'Deshacer/Rehacer no vuelve a ejecutar ni cargar SAM');
+ // Undo one entire brush stroke, then redo; a new stroke clears redo.
+ await context.undoWorkspace.onclick();await context.undoWorkspace.onclick();
+ await context.redoWorkspace.onclick();await context.undoWorkspace.onclick();
+ panel.nodes['#object-mode'].value='paint';canvas.onpointerdown(event);await canvas.onpointerup();
+ assert.equal(context.redoWorkspace.disabled,true);
+ // Restore an AI result so the coordinate/download checks below continue normally.
+ panel.nodes['#object-mode'].value='1';canvas.onpointerdown(event);
+ await workers[0].onmessage({data:{alpha:new Uint8Array(alpha),width:768,height:1024}});
+
  await panel.nodes['#object-save-coordinates'].onclick();
  assert.equal(records.size,1);assert(records.has('object-selection-coordinates-v1'));
  const snapshot=records.get('object-selection-coordinates-v1');
@@ -90,6 +109,7 @@ const fs=require('node:fs');
  // Simulate a reload: a fresh module context reads the same persistent database.
  context.workspaceTab='frame';observers[0].callback();context.workspaceTab='cut';
  const freshContext=vm.createContext({...context});
+ vm.runInContext('let selectionHistoryController,pendingRecoveredSelection;'+historyCode,freshContext);
  vm.runInContext(fs.readFileSync('selection-mask.js','utf8').replaceAll('export function','function'),freshContext);
  vm.runInContext(code,freshContext);
  await panel.nodes['#object-load-coordinates'].onclick();

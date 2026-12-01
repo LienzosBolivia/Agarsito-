@@ -4365,15 +4365,17 @@ picker.onchange = () => {
     workspaceStatus.textContent='La foto supera el límite de 20 MB.';
     return;
   }
+  rememberWorkspaceChange();
   draftBackground=undefined;
   background.value='';
-  resetWorkspaceHistory();
   setWorkingPhoto(file,file.name || 'Foto original');
   selectWorkspaceTool('frame');
   saveLatestWork();
 };
 
 function setWorkingPhoto(file, label, fromEdit = false) {
+  if(!restoringDraft && !movingHistory) rememberWorkspaceChange();
+  selectionHistoryController?.clear();
   savedCutoutActive = false;
   workspaceStatus.textContent = '';
   workingPhoto = !fromEdit && file?.size > 20000000 ? undefined : file;
@@ -4395,6 +4397,7 @@ function setWorkingPhoto(file, label, fromEdit = false) {
   busy(false);
   refreshColorSource();
   if (workspaceTab==='background') inspectBackgroundPhoto();
+  if(!restoringDraft && !movingHistory) saveLatestWork();
 }
 cut.onclick = () => {
   const file = workingPhoto;
@@ -4722,8 +4725,6 @@ const redoWorkspace=document.createElement('button');
 redoWorkspace.type='button';
 redoWorkspace.textContent='Rehacer';
 redoWorkspace.disabled=true;
-const saveWorkspace = document.createElement('button');
-saveWorkspace.textContent = 'Guardar avance';
 const exportWorkspace = document.createElement('button');
 exportWorkspace.textContent = 'Descargar';
 const lockSliders=document.createElement('button');
@@ -4732,7 +4733,7 @@ lockSliders.id='lock-sliders';
 lockSliders.setAttribute('aria-label','Bloquear deslizadores');
 const workspaceStatus = document.createElement('p');
 workspaceStatus.setAttribute('role','status');
-actions.append(undoWorkspace,redoWorkspace,saveWorkspace,exportWorkspace,lockSliders);
+actions.append(undoWorkspace,redoWorkspace,exportWorkspace,lockSliders);
 footer.append(actions,workspaceStatus);
 
 const fineControls = fine.closest('p');
@@ -4840,7 +4841,7 @@ function syncWorkspaceView() {
   }[workspaceTab];
   for (const item of workspaceViews) item.classList.toggle('is-active',item === view);
   emptyStage.hidden = !!workingPhoto;
-  saveWorkspace.disabled = exportWorkspace.disabled = editorBusy || !workingPhoto;
+  exportWorkspace.disabled = editorBusy || !workingPhoto;
   resumeEdit.disabled = editorBusy;
   if (!workingPhoto && photoStatus.textContent) workspaceStatus.textContent = photoStatus.textContent;
 }
@@ -4909,16 +4910,17 @@ persistentButton.onclick=async()=>{
 function latestWork() {
   const frameSources=[before,after,composite];
   return {
-    version:2,photo:workingPhoto,cutout:cutoutBlob,cutoutActive:savedCutoutActive,tab:workspaceTab,
+    version:2,selector:selectionHistoryController?.snapshot(),photo:workingPhoto,cutout:cutoutBlob,cutoutActive:savedCutoutActive,tab:workspaceTab,
     previousCutout,composedResult,compositeBlob,meshResult,meshPreviewBlob,standaloneEdge,
     frame:frameImage ? {source:frameSources.indexOf(frameImage),values:frameControls.map(control=>control.value),fill:frameFill?.image} : undefined,
     colors:colorSliders.map(slider=>slider.value),showColor:compareColor.checked,backgroundColorIsolated:!!backgroundColorEdit,
     restoration:restoreDraftData ? {...restoreDraftData,showImproved:compareRestoration.checked,strength:restoreStrength.value} : undefined,
-    catalogBackground:catalogBackground.value,catalogMesh:catalogMesh.value,background:background.files[0] || draftBackground,
+    catalogBackground:catalogBackground.value,catalogMesh:catalogMesh.value,customMesh:meshFile.files[0],meshPosition:meshPosition.map(input=>input.value),background:background.files[0] || draftBackground,
     strokes,marking,eraseStrokes,eraseMode
   };
 }
 
+let selectionHistoryController,pendingRecoveredSelection;
 const historyLimit=5;
 let historyCurrent,historyPast=[],historyFuture=[],movingHistory=false,historyRecordScheduled=false,historyGeneration=0;
 const historyBlobIds=new WeakMap();
@@ -4928,7 +4930,7 @@ function historyBlobKey(blob) {
   if(!historyBlobIds.has(blob)) historyBlobIds.set(blob,++historyBlobSequence);
   return historyBlobIds.get(blob);
 }
-function historyKey(draft) {
+function historyKey(draft,includeSelection=true) {
   const {frame,restoration}=draft;
   const frameChanged=frame && (frame.fill || frame.values.slice(2).join(',')!=='50,50,100,0' ||
     frame.values[0]!=='20,27' || frame.values[1]!=='portrait');
@@ -4938,16 +4940,16 @@ function historyKey(draft) {
     frameChanged ? [frame.source,frame.values,historyBlobKey(frame.fill)] : null,
     draft.colors,
     restoration ? [historyBlobKey(restoration.data.png),restoration.strength,restoration.variant] : null,
-    draft.strokes,draft.eraseStrokes
+    draft.strokes,draft.eraseStrokes,draft.catalogBackground,draft.catalogMesh,historyBlobKey(draft.customMesh),draft.meshPosition,draft.showColor,draft.marking,draft.eraseMode,includeSelection ? draft.selector?.id || 0 : 0
   ]);
 }
 function historySnapshot() {
   const draft=latestWork();
-  return {...draft,strokes:JSON.parse(JSON.stringify(draft.strokes)),eraseStrokes:JSON.parse(JSON.stringify(draft.eraseStrokes))};
+  return {...draft,selector:selectionHistoryController?.snapshot(),strokes:JSON.parse(JSON.stringify(draft.strokes)),eraseStrokes:JSON.parse(JSON.stringify(draft.eraseStrokes))};
 }
 function refreshHistoryButtons() {
-  undoWorkspace.disabled=editorBusy || restoringDraft || movingHistory || !historyPast.length;
-  redoWorkspace.disabled=editorBusy || restoringDraft || movingHistory || !historyFuture.length;
+  undoWorkspace.disabled=selectionHistoryController?.blocked() || editorBusy || restoringDraft || movingHistory || !historyPast.length;
+  redoWorkspace.disabled=selectionHistoryController?.blocked() || editorBusy || restoringDraft || movingHistory || !historyFuture.length;
 }
 function resetWorkspaceHistory() {
   historyGeneration++;
@@ -4979,6 +4981,7 @@ function scheduleHistoryRecord() {
   });
 }
 async function moveWorkspaceHistory(forward) {
+  if(selectionHistoryController?.blocked()) return;
   if(editorBusy || restoringDraft || movingHistory) return;
   rememberWorkspaceChange();
   const source=forward ? historyFuture : historyPast;
@@ -4990,7 +4993,8 @@ async function moveWorkspaceHistory(forward) {
   movingHistory=true;
   refreshHistoryButtons();
   try {
-    await recoverWork(target);
+    if(historyKey(target,false)!==historyKey(historyCurrent.draft,false)) await recoverWork(target);
+    if(selectionHistoryController) await selectionHistoryController.restore(target.selector);
     const draft=historySnapshot();
     historyCurrent={draft,key:historyKey(draft)};
     workspaceStatus.textContent=forward ? 'Cambio rehecho.' : 'Cambio deshecho.';
@@ -5000,8 +5004,25 @@ async function moveWorkspaceHistory(forward) {
     saveLatestWork(true);
   }
 }
+function startSelectionHistory(state) {
+  rememberWorkspaceChange();
+  if(historyCurrent){
+    historyCurrent.draft={...historyCurrent.draft,selector:state};
+    historyCurrent.key=historyKey(historyCurrent.draft);
+  }
+}
 undoWorkspace.onclick=()=>moveWorkspaceHistory(false);
 redoWorkspace.onclick=()=>moveWorkspaceHistory(true);
+document.addEventListener('keydown',event=>{
+  if(!(event.ctrlKey || event.metaKey) || event.altKey) return;
+  const target=event.target;
+  if(target?.isContentEditable || target?.tagName==='TEXTAREA' || target?.tagName==='SELECT' || (target?.tagName==='INPUT' && !['range','checkbox','radio','button'].includes(target.type))) return;
+  const key=event.key.toLowerCase();
+  if(key==='z' || key==='y'){
+    event.preventDefault();
+    moveWorkspaceHistory(key==='y' || event.shiftKey);
+  }
+});
 
 function saveLatestWork(skipHistory=false) {
   clearTimeout(autosaveTimer);
@@ -5029,6 +5050,7 @@ document.addEventListener('visibilitychange',()=>{
 window.addEventListener('pagehide',saveLatestWork);
 editor.addEventListener('input',queueAutosave);
 editor.addEventListener('change',saveLatestWork);
+editor.addEventListener('click',queueAutosave);
 for (const canvas of [guideCanvas,eraseGuide]) canvas.addEventListener('lostpointercapture',saveLatestWork);
 
 async function recoverWork(draft) {
@@ -5045,6 +5067,11 @@ async function recoverWork(draft) {
       draftBackground=draft.background;
       catalogBackground.value=draft.catalogBackground || '';
       catalogMesh.value=draft.catalogMesh || '';
+      meshFile.value='';
+      if(draft.customMesh){const transfer=new DataTransfer();transfer.items.add(draft.customMesh);meshFile.files=transfer.files;}
+      meshPlacement.hidden=!draft.customMesh;
+      meshPosition.forEach((input,i)=>input.value=draft.meshPosition?.[i] ?? (i===2 ? '100':'0'));
+      refreshMeshControls();
       standaloneEdge=!!draft.standaloneEdge;
       if (draft.composedResult || standaloneEdge) {
         composition.hidden=false;
@@ -5092,6 +5119,10 @@ async function recoverWork(draft) {
     if (typeof draft.showColor==='boolean') compareColor.checked=draft.showColor;
     redrawColors();
     selectWorkspaceTool(workspacePanels.has(draft.tab) ? draft.tab : draft.cutoutActive ? 'cut' : 'frame');
+    if(!movingHistory && draft.selector){
+      if(selectionHistoryController) await selectionHistoryController.restore(draft.selector);
+      else pendingRecoveredSelection=draft.selector;
+    }
     workspaceStatus.textContent='Avance recuperado de este navegador.';
   } catch(error) {
     storageNotice.textContent='Se recuperó la foto. Parte de los ajustes no pudo abrirse.';
@@ -5147,28 +5178,6 @@ async function workspaceOutput() {
   return {photo:workingPhoto,cutout:cutoutBlob,cutoutActive};
 }
 
-saveWorkspace.onclick = async () => {
-  if (editorBusy || !workingPhoto) return;
-  busy(true);
-  workspaceStatus.textContent = 'Guardando avance…';
-  try {
-    const draft = await workspaceOutput();
-    await editCheckpoint(draft);
-    if (draft.photo !== workingPhoto || draft.cutout !== cutoutBlob) {
-      setWorkingPhoto(draft.photo,'Edición guardada',true);
-      if (draft.cutout) showCutout(draft.cutout);
-    }
-    savedCutoutActive = draft.cutoutActive;
-    refreshColorSource();
-    resumeEdit.hidden = false;
-    workspaceStatus.textContent = 'Avance guardado en este navegador.';
-  } catch (error) {
-    workspaceStatus.textContent = 'No se pudo guardar el avance. '+error.message;
-  } finally {
-    busy(false);
-    syncWorkspaceView();
-  }
-};
 exportWorkspace.onclick = async () => {
   if (editorBusy || !workingPhoto) return;
   busy(true);
@@ -5182,5 +5191,5 @@ exportWorkspace.onclick = async () => {
 };
 selectWorkspaceTool('frame');
 </script>
-<script type="module" src="./object-selector.js?v=5"></script>
+<script type="module" src="./object-selector.js?v=6"></script>
 </html>

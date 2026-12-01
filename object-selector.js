@@ -27,13 +27,13 @@ canvas.style.cssText='position:absolute;display:block;touch-action:none;cursor:c
 overlay.append(canvas);stage.append(overlay);
 const ctx=canvas.getContext('2d');
 const area=new OffscreenCanvas(1,1),areaCtx=area.getContext('2d',{willReadFrequently:true});
-let worker,photo,image,imageKey,points=[],mask,link,busySelection=false,hasArea=false,drawing=false,lastBrush,pendingExclusion,requestVersion=0,loadingModel=false,modelReady=false;
+let worker,photo,image,imageKey,points=[],mask,link,busySelection=false,hasArea=false,drawing=false,lastBrush,pendingExclusion,requestVersion=0,loadingModel=false,modelReady=false,selectionState,selectionSequence=0,pendingSelectionBefore;
 function selectedMask(){
  if(!mask)return;
  const allowed=hasArea ? areaCtx.getImageData(0,0,area.width,area.height).data : undefined;
  return {...mask,alpha:clipSelection(mask.alpha,mask.width,mask.height,allowed,area.width,area.height)};
 }
-function lock(value){busySelection=value;el('start').disabled=value||loadingModel||modelReady;el('area').disabled=value;el('reset').disabled=value||!image||drawing;el('mode').disabled=value;el('brush').disabled=value;el('clear-area').disabled=value||!hasArea;el('save-coordinates').disabled=value||drawing||!mask;el('load-coordinates').disabled=value||drawing;}
+function lock(value){busySelection=value;el('start').disabled=value||loadingModel||modelReady;el('area').disabled=value;el('reset').disabled=value||!image||drawing;el('mode').disabled=value;el('brush').disabled=value;el('clear-area').disabled=value||!hasArea;el('save-coordinates').disabled=value||drawing||!mask;el('load-coordinates').disabled=value||drawing;refreshHistoryButtons();}
 function clearDownload(){if(link) URL.revokeObjectURL(link);link=undefined;el('save').hidden=true;el('save').removeAttribute('href');}
 function draw(){
  ctx.clearRect(0,0,canvas.width,canvas.height);
@@ -88,13 +88,14 @@ el('start').onclick=async()=>{
    if(version!==requestVersion)return;
    if(data.error){
     if(loadingModel){worker?.terminate();worker=undefined;loadingModel=modelReady=false;}
+    if(pendingSelectionBefore){const previous=pendingSelectionBefore;pendingSelectionBefore=undefined;await selectionHistoryController.restore(previous);}
     fail(Error(data.error));return;
    }
    if(data.status){el('status').textContent=data.status+' Podés seguir usando el pincel.';return;}
    if(data.ready){loadingModel=false;modelReady=true;lock(false);el('status').textContent='IA lista. Seguí pintando o elegí Incluir y tocá el objeto.';return;}
    if(data.alpha){
     if(pendingExclusion && mask)data.alpha=restrictExclusion(data.alpha,mask.alpha,data.width,data.height,pendingExclusion);
-    pendingExclusion=undefined;mask=data;
+    pendingExclusion=undefined;pendingSelectionBefore=undefined;mask=data;commitSelectionAction();
     try{draw();await exportMask();if(version===requestVersion)el('status').textContent='Selección lista. Descargá el PNG para finalizar.';}
     catch(e){if(version===requestVersion)fail(e);}finally{if(version===requestVersion)lock(false);}
    }
@@ -112,6 +113,7 @@ function selectPoint(event){
  if(el('mode').value==='0' && !mask){el('status').textContent='Primero seleccioná una parte con Incluir.';return;}
  const bp=brushPoint(event);
  if(hasArea && areaCtx.getImageData(Math.min(area.width-1,Math.floor(bp.x)),Math.min(area.height-1,Math.floor(bp.y)),1,1).data[3]<128){el('status').textContent='Tocá dentro de la zona azul o ampliá el área con el pincel.';return;}
+ beginSelectionAction();pendingSelectionBefore=selectionState;
  const r=canvas.getBoundingClientRect();points.push({x:Math.max(0,Math.min(1,(event.clientX-r.left)/r.width)),y:Math.max(0,Math.min(1,(event.clientY-r.top)/r.height)),label:Number(el('mode').value)});
  pendingExclusion=points.at(-1).label===0 ? points.at(-1) : undefined;
  clearDownload();lock(true);draw();el('status').textContent='La IA está detectando el contorno…';worker.postMessage({points});
@@ -129,17 +131,17 @@ canvas.onpointerdown=event=>{
  if(!sameSource()){el('status').textContent='La foto activa cambió. Pulsá Preparar foto activa.';return;}
  if(['paint','erase'].includes(el('mode').value)){
   if(el('mode').value==='erase'&&!hasArea)return;
-  event.preventDefault();canvas.setPointerCapture(event.pointerId);drawing=true;lastBrush=undefined;lock(false);paint(event);
+  beginSelectionAction();event.preventDefault();canvas.setPointerCapture(event.pointerId);drawing=true;lastBrush=undefined;lock(false);paint(event);
  }else selectPoint(event);
 };
 canvas.onpointermove=event=>{if(drawing)paint(event);};
 async function finishBrush(){
- if(!drawing)return;drawing=false;lastBrush=undefined;lock(true);
+ if(!drawing)return;drawing=false;lastBrush=undefined;commitSelectionAction();lock(true);
  try{await exportMask();el('status').textContent=loadingModel?'Área delimitada. La IA sigue cargando; podés seguir pintando.':modelReady?'Área delimitada. Elegí Incluir y tocá el objeto dentro de la zona azul.':'Área delimitada. Cargá el modelo IA cuando quieras.';}catch(e){fail(e);}finally{lock(false);}
 }
 canvas.onpointerup=finishBrush;canvas.onpointercancel=finishBrush;canvas.onlostpointercapture=finishBrush;
-el('clear-area').onclick=async()=>{if(busySelection)return;hasArea=false;areaCtx.clearRect(0,0,area.width,area.height);draw();lock(true);try{await exportMask();el('status').textContent='Límite eliminado.';}catch(e){fail(e);}finally{lock(false);}};
-el('reset').onclick=()=>{if(busySelection)return;points=[];mask=undefined;pendingExclusion=undefined;clearDownload();draw();el('status').textContent='Tocá otro objeto para seleccionarlo.';};
+el('clear-area').onclick=async()=>{if(busySelection)return;beginSelectionAction();hasArea=false;areaCtx.clearRect(0,0,area.width,area.height);commitSelectionAction();draw();lock(true);try{await exportMask();el('status').textContent='Límite eliminado.';}catch(e){fail(e);}finally{lock(false);}};
+el('reset').onclick=()=>{if(busySelection)return;beginSelectionAction();points=[];mask=undefined;pendingExclusion=undefined;commitSelectionAction();clearDownload();draw();el('status').textContent='Tocá otro objeto para seleccionarlo.';};
 function mainImage(){
  const view=stage.querySelector('.stage-view.is-active');
  if(!view)return;
@@ -160,7 +162,7 @@ function positionOverlay(){
 }
 function releaseSelection(message='Selección finalizada. Memoria del selector liberada.'){
  requestVersion++;worker?.terminate();worker=undefined;loadingModel=modelReady=false;image=photo=imageKey=mask=pendingExclusion=undefined;
- points=[];hasArea=false;drawing=false;lastBrush=undefined;
+ points=[];hasArea=false;drawing=false;lastBrush=undefined;selectionState=pendingSelectionBefore=undefined;
  canvas.width=canvas.height=area.width=area.height=1;
  overlay.style.display='none';clearDownload();lock(false);el('status').textContent=message;
 }
@@ -197,11 +199,11 @@ el('load-coordinates').onclick=async()=>{
   if(saved.version!==1 || !Number.isInteger(saved.width) || !Number.isInteger(saved.height) || saved.width<1 || saved.height<1 || saved.width>1024 || saved.height>1024 || !(saved.alpha instanceof Uint8Array) || saved.alpha.length!==saved.width*saved.height || !(saved.photoWidth>0 && saved.photoHeight>0))throw Error('Las coordenadas guardadas no son válidas. Guardá una selección de nuevo.');
   const width=source.naturalWidth || source.width,height=source.naturalHeight || source.height;
   if(Math.abs(width/height-saved.photoWidth/saved.photoHeight)>Math.max(1/height,1/saved.photoHeight))throw Error('La imagen tiene otra proporción. Usá una con el mismo encuadre y proporción para conservar la posición.');
-  prepareImage();
+  prepareImage();beginSelectionAction();
   // Restore the saved shape directly, without asking AI to find the absent object.
   requestVersion++;worker?.terminate();worker=undefined;loadingModel=modelReady=false;
   points=[];pendingExclusion=undefined;hasArea=false;areaCtx.clearRect(0,0,area.width,area.height);
-  mask={width:saved.width,height:saved.height,alpha:new Uint8Array(saved.alpha)};
+  mask={width:saved.width,height:saved.height,alpha:new Uint8Array(saved.alpha)};commitSelectionAction();
   lock(true);draw();await exportMask();
   el('status').textContent='Coordenadas recuperadas sobre la imagen actual. No hace falta cargar la IA.';
  }catch(e){el('status').textContent=e.message || String(e);}
@@ -234,3 +236,51 @@ new ResizeObserver(syncOverlay).observe(stage);
 stage.addEventListener('load',syncOverlay,true);
 window.addEventListener('resize',syncOverlay);
 window.addEventListener('pagehide',()=>releaseSelection());
+
+function captureSelection(id){
+ let painted;
+ if(hasArea){
+  const pixels=areaCtx.getImageData(0,0,area.width,area.height).data;
+  painted=new Uint8Array(area.width*area.height);
+  for(let i=0;i<painted.length;i++)painted[i]=pixels[i*4+3];
+ }
+ return {id,width:canvas.width,height:canvas.height,painted,mask:mask ? {width:mask.width,height:mask.height,alpha:mask.alpha} : undefined,points:points.map(p=>({...p}))};
+}
+function beginSelectionAction(){
+ selectionState=captureSelection(selectionState?.id || 0);
+ startSelectionHistory(selectionState);
+}
+function commitSelectionAction(){
+ selectionState=captureSelection(++selectionSequence);
+ rememberWorkspaceChange();saveLatestWork();refreshHistoryButtons();
+}
+selectionHistoryController={
+ clear:()=>releaseSelection(''),
+ snapshot:()=>selectionState,
+ blocked:()=>busySelection || drawing,
+ async restore(state){
+  if(!state){releaseSelection('Selección deshecha.');return;}
+  const view=stage.querySelector('.stage-view.is-active');
+  const source=view?.tagName==='CANVAS' ? view : view?.querySelector('img');if(source?.decode)await source.decode();
+  prepareImage();
+  lock(true);
+  try{
+   canvas.width=area.width=state.width;canvas.height=area.height=state.height;
+   areaCtx.clearRect(0,0,area.width,area.height);hasArea=!!state.painted;
+   if(hasArea){
+    const pixels=areaCtx.createImageData(area.width,area.height);
+    for(let i=0;i<state.painted.length;i++){pixels.data[i*4]=64;pixels.data[i*4+1]=140;pixels.data[i*4+2]=255;pixels.data[i*4+3]=state.painted[i];}
+    areaCtx.putImageData(pixels,0,0);
+   }
+   mask=state.mask;points=state.points.map(p=>({...p}));pendingExclusion=undefined;selectionState=state;
+   positionOverlay();draw();
+   if(mask?.alpha.some(value=>value>0))await exportMask();else clearDownload();
+   el('status').textContent='Paso de selección recuperado.';
+  }finally{lock(false);}
+ }
+};
+refreshHistoryButtons();
+if(pendingRecoveredSelection){
+ const saved=pendingRecoveredSelection;pendingRecoveredSelection=undefined;
+ selectionHistoryController.restore(saved).then(()=>{rememberWorkspaceChange();saveLatestWork();}).catch(fail);
+}
