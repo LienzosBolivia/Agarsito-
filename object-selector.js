@@ -254,7 +254,12 @@ function syncOverlay(){
  requestAnimationFrame(()=>{
   syncQueued=false;
   if(!image)return;
-  if(workspaceTab!=='cut' || eraseMode || !sameSource()){
+  if(workspaceTab!=='cut'){
+   overlay.style.display='none';
+   if(!busySelection){worker?.terminate();worker=undefined;loadingModel=modelReady=false;lock(false);}
+   return;
+  }
+  if(eraseMode || !sameSource()){
    releaseSelection('La selección se cerró. Activala de nuevo sobre la imagen actual.');return;
   }
   positionOverlay();

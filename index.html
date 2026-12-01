@@ -4765,7 +4765,7 @@ for (const [key,label,nodes] of workspaceDefinitions) {
   trigger.type = 'button';
   trigger.textContent = label;
   trigger.setAttribute('aria-controls','editor-panel-'+key);
-  trigger.onclick = () => selectWorkspaceTool(key);
+  trigger.onclick = () => switchWorkspaceTool(key);
   const panel = document.createElement('section');
   panel.id = 'editor-panel-'+key;
   panel.className = 'editor-panel';
@@ -4808,6 +4808,47 @@ oldPreviews.remove();
 
 function activeEditingBlob() {
   return savedCutoutActive && cutoutBlob ? cutoutBlob : workingPhoto;
+}
+let switchingWorkspace=false;
+function workspaceHasPendingResult(){
+ if(backgroundColorEdit && ['color','cut'].includes(workspaceTab))return true;
+ if(workspaceTab==='color')return !!colorBitmap && compareColor.checked && colorSliders.some(input=>Number(input.value)!==0);
+ if(workspaceTab==='background')return !!composedResult && composedResult!==workingPhoto;
+ if(workspaceTab==='mesh')return !!meshResult && meshResult!==workingPhoto;
+ if(workspaceTab==='restore')return !!restoredBitmap;
+ if(workspaceTab==='cut')return !!cutoutBlob && !savedCutoutActive;
+ if(workspaceTab==='frame' && frameImage && !framing.hidden){
+  const values=frameControls.map(input=>input.value);
+  return !!frameFill || values.slice(2).join(',')!=='50,50,100,0' || values[0]!=='20,27' || values[1]!=='portrait';
+ }
+ return false;
+}
+async function switchWorkspaceTool(key){
+ if(key===workspaceTab || switchingWorkspace || editorBusy || selectionHistoryController?.blocked())return;
+ switchingWorkspace=true;
+ try{
+  rememberWorkspaceChange();
+  if(workingPhoto && workspaceHasPendingResult()){
+   busy(true);workspaceStatus.textContent='Aplicando y guardando el cambio…';
+   const output=await workspaceOutput();
+   // The outgoing preview becomes the input for every following tool.
+   const previousRestore=restoringDraft;restoringDraft=true;
+   try{
+    if(output.photo!==workingPhoto){
+     setWorkingPhoto(output.photo,'Foto editada',true);
+     if(output.cutout)showCutout(output.cutout);
+    }
+    savedCutoutActive=!!output.cutoutActive;
+    if(output.photo===workingPhoto && savedCutoutActive)await refreshColorSource();
+   }finally{restoringDraft=previousRestore;}
+   selectWorkspaceTool(key);
+   // Applying the preview is the same action, not an extra undo step.
+   const draft=historySnapshot();historyCurrent={draft,key:historyKey(draft)};
+   busy(false);
+  }else selectWorkspaceTool(key);
+  await saveLatestWork();
+ }catch(error){workspaceStatus.textContent='No se pudo aplicar o guardar el cambio. '+(error.message || String(error));}
+ finally{switchingWorkspace=false;if(editorBusy)busy(false);syncWorkspaceView();}
 }
 function selectWorkspaceTool(key) {
   workspaceTab = key;
@@ -5028,12 +5069,13 @@ function saveLatestWork(skipHistory=false) {
   clearTimeout(autosaveTimer);
   if (!workingPhoto || restoringDraft || editorBusy) return;
   if(skipHistory!==true) scheduleHistoryRecord();
-  editCheckpoint(latestWork()).then(()=>{
+  return editCheckpoint(latestWork()).then(()=>{
     resumeEdit.hidden=false;
     if (storageNotice.dataset.failed) {
       storageNotice.hidden=true;
       delete storageNotice.dataset.failed;
     }
+    workspaceStatus.textContent='Cambios guardados automáticamente.';
   }).catch(error=>{
     storageNotice.dataset.failed='1';
     storageProblem(error);
@@ -5191,5 +5233,5 @@ exportWorkspace.onclick = async () => {
 };
 selectWorkspaceTool('frame');
 </script>
-<script type="module" src="./object-selector.js?v=8"></script>
+<script type="module" src="./object-selector.js?v=9"></script>
 </html>
