@@ -23,6 +23,13 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
   assert(decodes.at(-1).resizeWidth<=2048);
   assert(draws.some(draw=>draw[0].kind===overlay.kind));
  }
+ const native={width:1000,height:1400,kind:'native-layer'};
+ await context.applyMeshAtOriginalSize({photo:{width:1000,height:1400,kind:'photo'},overlay:native,nativeSize:true});
+ assert.equal(decodes.at(-1).resizeWidth,undefined,'No redimensiona la capa personalizada');
+ const layerDraw=draws.find(draw=>draw[0].kind==='native-layer');
+ assert.deepEqual(layerDraw.slice(1),[0,0,1000,1400]);
+ await assert.rejects(()=>context.applyMeshAtOriginalSize({photo:{width:1000,height:1400},overlay:{width:900,height:1400},nativeSize:true}),/mismas dimensiones/);
+ assert(!html.includes('id="mesh-x"'));assert(!html.includes('id="mesh-y"'));assert(!html.includes('id="mesh-scale"'));assert(!html.includes('draft.meshPosition'));
  surfaces.length=0;
  const large=await context.applyMeshAtOriginalSize({photo:{width:2500,height:3500,kind:'photo'},overlay:{width:4724,height:6495,kind:'catalog1'}});
  assert.equal(large.png.width,2500);assert.equal(large.png.height,3500);assert(bands>0);
