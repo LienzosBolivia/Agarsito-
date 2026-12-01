@@ -4,7 +4,8 @@ panel.innerHTML=`<h2>Seleccionar objeto con IA</h2>
 <p>Tocá el objeto y SlimSAM detectará su contorno. Añadí toques para afinarlo. La foto se procesa en este navegador; el modelo se descarga al primer uso.</p>
 <button id="object-area">Delimitar con pincel</button>
 <button id="object-start">Cargar modelo IA</button>
-<label>Tipo de toque <select id="object-mode"><option value="1">Incluir</option><option value="0">Excluir</option><option value="paint" selected>Pincel · zona permitida</option><option value="erase">Pincel · borrar zona</option></select></label>
+<label>Tipo de toque <select id="object-mode"><option value="1">Incluir</option><option value="0">Excluir</option><option value="paint" selected>Pincel · zona permitida</option><option value="erase">Pincel · borrar zona</option><option value="manual">Pincel de recorte manual · sin IA</option><option value="manual-erase">Borrar recorte manual · sin IA</option></select></label>
+<p>Con el pincel de recorte manual, todo lo pintado se selecciona directamente, sin cargar la IA.</p>
 <label>Tamaño de pincel <input id="object-brush" type="range" min="1" max="30" value="8"> %</label>
 <button id="object-clear-area" disabled>Quitar límite de área</button>
 <p>Pintá toda la zona permitida (por ejemplo, el traje). Después elegí Incluir y tocá el objeto: la IA seleccionará solamente dentro de lo pintado. Azul: área permitida. Verde: selección final.</p>
@@ -28,6 +29,7 @@ canvas.style.cssText='position:absolute;display:block;touch-action:none;cursor:c
 overlay.append(canvas);stage.append(overlay);
 const ctx=canvas.getContext('2d');
 const area=new OffscreenCanvas(1,1),areaCtx=area.getContext('2d',{willReadFrequently:true});
+const manualCanvas=new OffscreenCanvas(1,1),manualCtx=manualCanvas.getContext('2d',{willReadFrequently:true});
 let worker,photo,image,imageKey,points=[],mask,link,busySelection=false,hasArea=false,drawing=false,lastBrush,pendingExclusion,requestVersion=0,loadingModel=false,modelReady=false,selectionState,selectionSequence=0,pendingSelectionBefore,inverted=false;
 function selectedMask(){
  if(!mask)return;
@@ -74,7 +76,7 @@ el('area').onclick=()=>{
  try{prepareImage();el('mode').value='paint';el('status').textContent=loadingModel?'Pintá el área mientras la IA carga en segundo plano.':'Pintá el área. Podés cargar la IA cuando quieras.';}catch(e){fail(e);}
 };
 el('mode').onchange=()=>{
- if(['paint','erase'].includes(el('mode').value) && !image && !editorBusy)try{prepareImage();}catch(e){fail(e);}
+ if(['paint','erase','manual','manual-erase'].includes(el('mode').value) && !image && !editorBusy)try{prepareImage();}catch(e){fail(e);}
 };
 el('start').onclick=async()=>{
  if(editorBusy||busySelection||loadingModel||modelReady)return;
@@ -123,6 +125,16 @@ function selectPoint(event){
 function brushPoint(event){const r=canvas.getBoundingClientRect();return {x:Math.max(0,Math.min(canvas.width,(event.clientX-r.left)*canvas.width/r.width)),y:Math.max(0,Math.min(canvas.height,(event.clientY-r.top)*canvas.height/r.height))};}
 function paint(event){
  const p=brushPoint(event),radius=Number(el('brush').value)*Math.min(canvas.width,canvas.height)/200;
+ if(['manual','manual-erase'].includes(el('mode').value)){
+  manualCtx.globalCompositeOperation=el('mode').value==='manual-erase'?'destination-out':'source-over';
+  manualCtx.fillStyle=manualCtx.strokeStyle='white';manualCtx.lineWidth=radius*2;manualCtx.lineCap='round';
+  if(lastBrush){manualCtx.beginPath();manualCtx.moveTo(lastBrush.x,lastBrush.y);manualCtx.lineTo(p.x,p.y);manualCtx.stroke();}
+  manualCtx.beginPath();manualCtx.arc(p.x,p.y,radius,0,Math.PI*2);manualCtx.fill();lastBrush=p;
+  const data=manualCtx.getImageData(0,0,manualCanvas.width,manualCanvas.height).data;
+  const alpha=new Uint8Array(manualCanvas.width*manualCanvas.height);
+  for(let i=0;i<alpha.length;i++)alpha[i]=data[i*4+3];
+  mask={width:manualCanvas.width,height:manualCanvas.height,alpha};clearDownload();draw();return;
+ }
  areaCtx.globalCompositeOperation=el('mode').value==='erase'?'destination-out':'source-over';
  areaCtx.fillStyle=areaCtx.strokeStyle='#408cff';areaCtx.lineWidth=radius*2;areaCtx.lineCap='round';
  if(lastBrush){areaCtx.beginPath();areaCtx.moveTo(lastBrush.x,lastBrush.y);areaCtx.lineTo(p.x,p.y);areaCtx.stroke();}
@@ -131,15 +143,25 @@ function paint(event){
 canvas.onpointerdown=event=>{
  if(busySelection||editorBusy||!image||drawing)return;
  if(!sameSource()){el('status').textContent='La foto activa cambió. Pulsá Preparar foto activa.';return;}
- if(['paint','erase'].includes(el('mode').value)){
+ if(['paint','erase','manual','manual-erase'].includes(el('mode').value)){
   if(el('mode').value==='erase'&&!hasArea)return;
-  beginSelectionAction();event.preventDefault();canvas.setPointerCapture(event.pointerId);drawing=true;lastBrush=undefined;lock(false);paint(event);
+  beginSelectionAction();
+  if(['manual','manual-erase'].includes(el('mode').value)){
+   const previous=selectedMask();manualCanvas.width=canvas.width;manualCanvas.height=canvas.height;
+   if(previous){
+    const m=new OffscreenCanvas(previous.width,previous.height),mc=m.getContext('2d'),pixels=mc.createImageData(previous.width,previous.height);
+    for(let i=0;i<previous.alpha.length;i++)pixels.data[i*4+3]=previous.alpha[i];
+    mc.putImageData(pixels,0,0);manualCtx.drawImage(m,0,0,manualCanvas.width,manualCanvas.height);m.width=m.height=1;
+   }
+   inverted=false;el('invert').checked=false;hasArea=false;areaCtx.clearRect(0,0,area.width,area.height);points=[];
+  }
+  event.preventDefault();canvas.setPointerCapture(event.pointerId);drawing=true;lastBrush=undefined;lock(false);paint(event);
  }else selectPoint(event);
 };
 canvas.onpointermove=event=>{if(drawing)paint(event);};
 async function finishBrush(){
- if(!drawing)return;drawing=false;lastBrush=undefined;commitSelectionAction();lock(true);
- try{await exportMask();el('status').textContent=loadingModel?'Área delimitada. La IA sigue cargando; podés seguir pintando.':modelReady?'Área delimitada. Elegí Incluir y tocá el objeto dentro de la zona azul.':'Área delimitada. Cargá el modelo IA cuando quieras.';}catch(e){fail(e);}finally{lock(false);}
+ if(!drawing)return;drawing=false;lastBrush=undefined;manualCanvas.width=manualCanvas.height=1;commitSelectionAction();lock(true);
+ try{await exportMask();el('status').textContent=['manual','manual-erase'].includes(el('mode').value)?'Recorte manual listo. Podés seguir pintando, guardar coordenadas o descargar el PNG.':loadingModel?'Área delimitada. La IA sigue cargando; podés seguir pintando.':modelReady?'Área delimitada. Elegí Incluir y tocá el objeto dentro de la zona azul.':'Área delimitada. Cargá el modelo IA cuando quieras.';}catch(e){fail(e);}finally{lock(false);}
 }
 canvas.onpointerup=finishBrush;canvas.onpointercancel=finishBrush;canvas.onlostpointercapture=finishBrush;
 el('clear-area').onclick=async()=>{if(busySelection)return;beginSelectionAction();hasArea=false;areaCtx.clearRect(0,0,area.width,area.height);commitSelectionAction();draw();lock(true);try{await exportMask();el('status').textContent='Límite eliminado.';}catch(e){fail(e);}finally{lock(false);}};
@@ -170,7 +192,7 @@ function positionOverlay(){
 function releaseSelection(message='Selección finalizada. Memoria del selector liberada.'){
  requestVersion++;worker?.terminate();worker=undefined;loadingModel=modelReady=false;image=photo=imageKey=mask=pendingExclusion=undefined;
  inverted=false;el('invert').checked=false;points=[];hasArea=false;drawing=false;lastBrush=undefined;selectionState=pendingSelectionBefore=undefined;
- canvas.width=canvas.height=area.width=area.height=1;
+ canvas.width=canvas.height=area.width=area.height=manualCanvas.width=manualCanvas.height=1;
  overlay.style.display='none';clearDownload();lock(false);el('status').textContent=message;
 }
 const coordinatesKey='object-selection-coordinates-v1';
