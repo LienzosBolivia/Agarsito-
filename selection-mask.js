@@ -28,3 +28,8 @@ export function choosePromptMask(data,scores,width,height,points){
  }
  return best;
 }
+
+// Complement the final clipped selection over the entire image.
+export function invertSelection(alpha){
+ return Uint8Array.from(alpha,value=>255-value);
+}

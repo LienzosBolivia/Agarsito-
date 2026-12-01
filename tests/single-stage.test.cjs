@@ -25,7 +25,7 @@ const fs=require('node:fs');
   async convertToBlob(){outputs.push([this.width,this.height]);return new Blob(['png']);}
   addEventListener(){}
  }
- const ids=['start','area','mode','brush','clear-area','reset','status','save','save-coordinates','load-coordinates'];
+ const ids=['start','area','mode','brush','clear-area','reset','status','save','save-coordinates','load-coordinates','invert'];
  const panel=new Node();panel.nodes=Object.fromEntries(ids.map(id=>['#object-'+id,new Node()]));
  panel.nodes['#object-mode'].value='paint';panel.nodes['#object-brush'].value='8';
  const image=new Node('IMG');image.naturalWidth=3000;image.naturalHeight=4000;image.src='blob:active';
@@ -62,6 +62,14 @@ const fs=require('node:fs');
  await workers[0].onmessage({data:{alpha,width:768,height:1024}});
  assert.deepEqual(outputs.at(-1),[3000,4000],'El PNG siempre conserva dimensiones originales');
  assert.equal(panel.nodes['#object-save'].hidden,false);
+ const originalSelected=vm.runInContext('selectedMask().alpha.reduce((n,v)=>n+(v?1:0),0)',context);
+ panel.nodes['#object-invert'].checked=true;await panel.nodes['#object-invert'].onchange();
+ assert.equal(vm.runInContext('selectedMask().alpha[100*768+100]',context),0);
+ assert.equal(vm.runInContext('selectedMask().alpha.reduce((n,v)=>n+(v?1:0),0)',context),768*1024-originalSelected);
+ await context.undoWorkspace.onclick();assert.equal(panel.nodes['#object-invert'].checked,false);
+ assert.equal(vm.runInContext('selectedMask().alpha[100*768+100]',context),255);
+ await context.redoWorkspace.onclick();assert.equal(panel.nodes['#object-invert'].checked,true);
+ await context.undoWorkspace.onclick();
  const workerTotal=workers.length;
  await context.undoWorkspace.onclick();
  assert.equal(vm.runInContext('points.length',context),0);

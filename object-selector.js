@@ -1,4 +1,4 @@
-import {clipSelection,restrictExclusion} from './selection-mask.js?v=2';
+import {clipSelection,restrictExclusion,invertSelection} from './selection-mask.js?v=3';
 const panel=document.createElement('section');
 panel.innerHTML=`<h2>Seleccionar objeto con IA</h2>
 <p>Tocá el objeto y SlimSAM detectará su contorno. Añadí toques para afinarlo. La foto se procesa en este navegador; el modelo se descarga al primer uso.</p>
@@ -8,6 +8,7 @@ panel.innerHTML=`<h2>Seleccionar objeto con IA</h2>
 <label>Tamaño de pincel <input id="object-brush" type="range" min="1" max="30" value="8"> %</label>
 <button id="object-clear-area" disabled>Quitar límite de área</button>
 <p>Pintá toda la zona permitida (por ejemplo, el traje). Después elegí Incluir y tocá el objeto: la IA seleccionará solamente dentro de lo pintado. Azul: área permitida. Verde: selección final.</p>
+<label><input id="object-invert" type="checkbox" disabled> Invertir selección</label>
 <button id="object-reset" disabled>Nueva selección</button>
 <div style="display:flex;gap:5px;flex-wrap:wrap">
 <button id="object-save-coordinates" type="button" style="font-size:.72rem;padding:.3rem .45rem" disabled>Guardar coordenadas</button>
@@ -27,13 +28,14 @@ canvas.style.cssText='position:absolute;display:block;touch-action:none;cursor:c
 overlay.append(canvas);stage.append(overlay);
 const ctx=canvas.getContext('2d');
 const area=new OffscreenCanvas(1,1),areaCtx=area.getContext('2d',{willReadFrequently:true});
-let worker,photo,image,imageKey,points=[],mask,link,busySelection=false,hasArea=false,drawing=false,lastBrush,pendingExclusion,requestVersion=0,loadingModel=false,modelReady=false,selectionState,selectionSequence=0,pendingSelectionBefore;
+let worker,photo,image,imageKey,points=[],mask,link,busySelection=false,hasArea=false,drawing=false,lastBrush,pendingExclusion,requestVersion=0,loadingModel=false,modelReady=false,selectionState,selectionSequence=0,pendingSelectionBefore,inverted=false;
 function selectedMask(){
  if(!mask)return;
  const allowed=hasArea ? areaCtx.getImageData(0,0,area.width,area.height).data : undefined;
- return {...mask,alpha:clipSelection(mask.alpha,mask.width,mask.height,allowed,area.width,area.height)};
+ const alpha=clipSelection(mask.alpha,mask.width,mask.height,allowed,area.width,area.height);
+ return {...mask,alpha:inverted ? invertSelection(alpha) : alpha};
 }
-function lock(value){busySelection=value;el('start').disabled=value||loadingModel||modelReady;el('area').disabled=value;el('reset').disabled=value||!image||drawing;el('mode').disabled=value;el('brush').disabled=value;el('clear-area').disabled=value||!hasArea;el('save-coordinates').disabled=value||drawing||!mask;el('load-coordinates').disabled=value||drawing;refreshHistoryButtons();}
+function lock(value){busySelection=value;el('invert').disabled=value||drawing||!mask;el('start').disabled=value||loadingModel||modelReady;el('area').disabled=value;el('reset').disabled=value||!image||drawing;el('mode').disabled=value;el('brush').disabled=value;el('clear-area').disabled=value||!hasArea;el('save-coordinates').disabled=value||drawing||!mask;el('load-coordinates').disabled=value||drawing;refreshHistoryButtons();}
 function clearDownload(){if(link) URL.revokeObjectURL(link);link=undefined;el('save').hidden=true;el('save').removeAttribute('href');}
 function draw(){
  ctx.clearRect(0,0,canvas.width,canvas.height);
@@ -141,7 +143,12 @@ async function finishBrush(){
 }
 canvas.onpointerup=finishBrush;canvas.onpointercancel=finishBrush;canvas.onlostpointercapture=finishBrush;
 el('clear-area').onclick=async()=>{if(busySelection)return;beginSelectionAction();hasArea=false;areaCtx.clearRect(0,0,area.width,area.height);commitSelectionAction();draw();lock(true);try{await exportMask();el('status').textContent='Límite eliminado.';}catch(e){fail(e);}finally{lock(false);}};
-el('reset').onclick=()=>{if(busySelection)return;beginSelectionAction();points=[];mask=undefined;pendingExclusion=undefined;commitSelectionAction();clearDownload();draw();el('status').textContent='Tocá otro objeto para seleccionarlo.';};
+el('invert').onchange=async()=>{
+ if(busySelection||editorBusy||drawing||!mask){el('invert').checked=inverted;return;}
+ const next=el('invert').checked;beginSelectionAction();inverted=next;commitSelectionAction();lock(true);
+ try{draw();await exportMask();el('status').textContent=inverted?'Selección invertida: toda la imagen menos la parte marcada.':'Selección original recuperada.';}catch(e){fail(e);}finally{lock(false);}
+};
+el('reset').onclick=()=>{if(busySelection)return;beginSelectionAction();inverted=false;el('invert').checked=false;points=[];mask=undefined;pendingExclusion=undefined;commitSelectionAction();clearDownload();draw();el('status').textContent='Tocá otro objeto para seleccionarlo.';};
 function mainImage(){
  const view=stage.querySelector('.stage-view.is-active');
  if(!view)return;
@@ -162,7 +169,7 @@ function positionOverlay(){
 }
 function releaseSelection(message='Selección finalizada. Memoria del selector liberada.'){
  requestVersion++;worker?.terminate();worker=undefined;loadingModel=modelReady=false;image=photo=imageKey=mask=pendingExclusion=undefined;
- points=[];hasArea=false;drawing=false;lastBrush=undefined;selectionState=pendingSelectionBefore=undefined;
+ inverted=false;el('invert').checked=false;points=[];hasArea=false;drawing=false;lastBrush=undefined;selectionState=pendingSelectionBefore=undefined;
  canvas.width=canvas.height=area.width=area.height=1;
  overlay.style.display='none';clearDownload();lock(false);el('status').textContent=message;
 }
@@ -203,7 +210,7 @@ el('load-coordinates').onclick=async()=>{
   // Restore the saved shape directly, without asking AI to find the absent object.
   requestVersion++;worker?.terminate();worker=undefined;loadingModel=modelReady=false;
   points=[];pendingExclusion=undefined;hasArea=false;areaCtx.clearRect(0,0,area.width,area.height);
-  mask={width:saved.width,height:saved.height,alpha:new Uint8Array(saved.alpha)};commitSelectionAction();
+  inverted=false;el('invert').checked=false;mask={width:saved.width,height:saved.height,alpha:new Uint8Array(saved.alpha)};commitSelectionAction();
   lock(true);draw();await exportMask();
   el('status').textContent='Coordenadas recuperadas sobre la imagen actual. No hace falta cargar la IA.';
  }catch(e){el('status').textContent=e.message || String(e);}
@@ -244,7 +251,7 @@ function captureSelection(id){
   painted=new Uint8Array(area.width*area.height);
   for(let i=0;i<painted.length;i++)painted[i]=pixels[i*4+3];
  }
- return {id,width:canvas.width,height:canvas.height,painted,mask:mask ? {width:mask.width,height:mask.height,alpha:mask.alpha} : undefined,points:points.map(p=>({...p}))};
+ return {id,inverted,width:canvas.width,height:canvas.height,painted,mask:mask ? {width:mask.width,height:mask.height,alpha:mask.alpha} : undefined,points:points.map(p=>({...p}))};
 }
 function beginSelectionAction(){
  selectionState=captureSelection(selectionState?.id || 0);
@@ -272,7 +279,7 @@ selectionHistoryController={
     for(let i=0;i<state.painted.length;i++){pixels.data[i*4]=64;pixels.data[i*4+1]=140;pixels.data[i*4+2]=255;pixels.data[i*4+3]=state.painted[i];}
     areaCtx.putImageData(pixels,0,0);
    }
-   mask=state.mask;points=state.points.map(p=>({...p}));pendingExclusion=undefined;selectionState=state;
+   inverted=!!state.inverted;el('invert').checked=inverted;mask=state.mask;points=state.points.map(p=>({...p}));pendingExclusion=undefined;selectionState=state;
    positionOverlay();draw();
    if(mask?.alpha.some(value=>value>0))await exportMask();else clearDownload();
    el('status').textContent='Paso de selección recuperado.';
