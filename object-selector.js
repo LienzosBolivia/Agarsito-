@@ -9,6 +9,10 @@ panel.innerHTML=`<h2>Seleccionar objeto con IA</h2>
 <button id="object-clear-area" disabled>Quitar límite de área</button>
 <p>Pintá toda la zona permitida (por ejemplo, el traje). Después elegí Incluir y tocá el objeto: la IA seleccionará solamente dentro de lo pintado. Azul: área permitida. Verde: selección final.</p>
 <button id="object-reset" disabled>Nueva selección</button>
+<div style="display:flex;gap:5px;flex-wrap:wrap">
+<button id="object-save-coordinates" type="button" style="font-size:.72rem;padding:.3rem .45rem" disabled>Guardar coordenadas</button>
+<button id="object-load-coordinates" type="button" style="font-size:.72rem;padding:.3rem .45rem">Cargar coordenadas</button>
+</div>
 <p id="object-status" role="status"></p>
 
 <a id="object-save" download="objeto-transparente.png" hidden>Descargar parte seleccionada · PNG</a>
@@ -29,7 +33,7 @@ function selectedMask(){
  const allowed=hasArea ? areaCtx.getImageData(0,0,area.width,area.height).data : undefined;
  return {...mask,alpha:clipSelection(mask.alpha,mask.width,mask.height,allowed,area.width,area.height)};
 }
-function lock(value){busySelection=value;el('start').disabled=value||loadingModel||modelReady;el('area').disabled=value;el('reset').disabled=value||!image||drawing;el('mode').disabled=value;el('brush').disabled=value;el('clear-area').disabled=value||!hasArea;}
+function lock(value){busySelection=value;el('start').disabled=value||loadingModel||modelReady;el('area').disabled=value;el('reset').disabled=value||!image||drawing;el('mode').disabled=value;el('brush').disabled=value;el('clear-area').disabled=value||!hasArea;el('save-coordinates').disabled=value||drawing||!mask;el('load-coordinates').disabled=value||drawing;}
 function clearDownload(){if(link) URL.revokeObjectURL(link);link=undefined;el('save').hidden=true;el('save').removeAttribute('href');}
 function draw(){
  ctx.clearRect(0,0,canvas.width,canvas.height);
@@ -160,6 +164,49 @@ function releaseSelection(message='Selección finalizada. Memoria del selector l
  canvas.width=canvas.height=area.width=area.height=1;
  overlay.style.display='none';clearDownload();lock(false);el('status').textContent=message;
 }
+const coordinatesKey='object-selection-coordinates-v1';
+async function storedCoordinates(value){
+ const db=openEditDatabase || await editDatabase;
+ return new Promise((resolve,reject)=>{
+  const transaction=db.transaction('drafts',value?'readwrite':'readonly');
+  const store=transaction.objectStore('drafts');
+  const request=value ? store.put(value,coordinatesKey) : store.get(coordinatesKey);
+  transaction.oncomplete=()=>resolve(request.result);
+  transaction.onabort=()=>reject(transaction.error || Error('No se pudieron guardar o leer las coordenadas.'));
+ });
+}
+el('save-coordinates').onclick=async()=>{
+ if(editorBusy||busySelection||drawing||!image||!sameSource())return;
+ const selection=selectedMask();
+ if(!selection?.alpha.some(value=>value>0)){el('status').textContent='Primero seleccioná una parte para guardar sus coordenadas.';return;}
+ const version=requestVersion;
+ const record={version:1,width:selection.width,height:selection.height,alpha:new Uint8Array(selection.alpha),photoWidth:imageWidth(),photoHeight:imageHeight()};
+ lock(true);
+ try{await storedCoordinates(record);if(version===requestVersion)el('status').textContent='Coordenadas guardadas en este navegador. Podés cambiar la foto o descargarla.';}
+ catch(e){if(version===requestVersion)el('status').textContent='No se guardaron las coordenadas. '+(e.message || String(e));}
+ finally{if(version===requestVersion)lock(false);}
+};
+el('load-coordinates').onclick=async()=>{
+ if(editorBusy||busySelection||drawing)return;
+ const source=mainImage();if(!source){el('status').textContent='Primero cargá la imagen donde querés recuperar la selección.';return;}
+ const originalKey=sourceKey(source),version=requestVersion;lock(true);
+ try{
+  const saved=await storedCoordinates();
+  if(version!==requestVersion || source!==mainImage() || originalKey!==sourceKey(source))return;
+  if(!saved){el('status').textContent='Todavía no hay coordenadas guardadas.';return;}
+  if(saved.version!==1 || !Number.isInteger(saved.width) || !Number.isInteger(saved.height) || saved.width<1 || saved.height<1 || saved.width>1024 || saved.height>1024 || !(saved.alpha instanceof Uint8Array) || saved.alpha.length!==saved.width*saved.height || !(saved.photoWidth>0 && saved.photoHeight>0))throw Error('Las coordenadas guardadas no son válidas. Guardá una selección de nuevo.');
+  const width=source.naturalWidth || source.width,height=source.naturalHeight || source.height;
+  if(Math.abs(width/height-saved.photoWidth/saved.photoHeight)>Math.max(1/height,1/saved.photoHeight))throw Error('La imagen tiene otra proporción. Usá una con el mismo encuadre y proporción para conservar la posición.');
+  prepareImage();
+  // Restore the saved shape directly, without asking AI to find the absent object.
+  requestVersion++;worker?.terminate();worker=undefined;loadingModel=modelReady=false;
+  points=[];pendingExclusion=undefined;hasArea=false;areaCtx.clearRect(0,0,area.width,area.height);
+  mask={width:saved.width,height:saved.height,alpha:new Uint8Array(saved.alpha)};
+  lock(true);draw();await exportMask();
+  el('status').textContent='Coordenadas recuperadas sobre la imagen actual. No hace falta cargar la IA.';
+ }catch(e){el('status').textContent=e.message || String(e);}
+ finally{lock(false);}
+};
 el('save').onclick=event=>{
  if(!link || busySelection){event.preventDefault();return;}
  const downloadedUrl=link,version=requestVersion;

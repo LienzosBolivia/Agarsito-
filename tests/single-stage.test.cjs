@@ -2,6 +2,14 @@ const assert=require('node:assert/strict');
 const vm=require('node:vm');
 const fs=require('node:fs');
 (async()=>{
+ const records=new Map();
+ const db={transaction(storeName,mode){
+  assert.equal(storeName,'drafts');
+  const transaction={objectStore(){return {
+   put(value,key){assert.equal(mode,'readwrite');records.set(key,structuredClone(value));const request={result:key};queueMicrotask(()=>transaction.oncomplete());return request;},
+   get(key){assert.equal(mode,'readonly');const request={result:structuredClone(records.get(key))};queueMicrotask(()=>transaction.oncomplete());return request;}
+  };}};return transaction;
+ }};
  const observers=[],workers=[],timers=[],outputs=[];let terminated=0,paintCount=0;
  class Node {
   constructor(tag='DIV'){this.tagName=tag;this.style={};this.children=[];this.width=1;this.height=1;this.disabled=false;}
@@ -17,7 +25,7 @@ const fs=require('node:fs');
   async convertToBlob(){outputs.push([this.width,this.height]);return new Blob(['png']);}
   addEventListener(){}
  }
- const ids=['start','area','mode','brush','clear-area','reset','status','save'];
+ const ids=['start','area','mode','brush','clear-area','reset','status','save','save-coordinates','load-coordinates'];
  const panel=new Node();panel.nodes=Object.fromEntries(ids.map(id=>['#object-'+id,new Node()]));
  panel.nodes['#object-mode'].value='paint';panel.nodes['#object-brush'].value='8';
  const image=new Node('IMG');image.naturalWidth=3000;image.naturalHeight=4000;image.src='blob:active';
@@ -26,7 +34,7 @@ const fs=require('node:fs');
  class Worker {constructor(){workers.push(this);}postMessage(data){this.message=data;}terminate(){terminated++;}}
  class Observer {constructor(callback){this.callback=callback;observers.push(this);}observe(){}}
  const context=vm.createContext({console,Blob,URL,Uint8Array,Math,Number,Worker,stage,
-  editorBusy:false,eraseMode:false,workspaceTab:'cut',cutoutBlob:undefined,workingPhoto:new Blob(['photo']),
+  openEditDatabase:db,editDatabase:Promise.resolve(db),editorBusy:false,eraseMode:false,workspaceTab:'cut',cutoutBlob:undefined,workingPhoto:new Blob(['photo']),
   document:{createElement:tag=>tag==='section'?panel:new Node(tag.toUpperCase()),getElementById:()=>new Node()},
   OffscreenCanvas:class extends Node {constructor(w,h){super('CANVAS');this.width=w;this.height=h;}},
   MutationObserver:Observer,ResizeObserver:Observer,requestAnimationFrame:fn=>fn(),window:{addEventListener(){}},
@@ -52,12 +60,43 @@ const fs=require('node:fs');
  await workers[0].onmessage({data:{alpha,width:768,height:1024}});
  assert.deepEqual(outputs.at(-1),[3000,4000],'El PNG siempre conserva dimensiones originales');
  assert.equal(panel.nodes['#object-save'].hidden,false);
+ await panel.nodes['#object-save-coordinates'].onclick();
+ assert.equal(records.size,1);assert(records.has('object-selection-coordinates-v1'));
+ const snapshot=records.get('object-selection-coordinates-v1');
+ assert.equal(snapshot.photoWidth,3000);assert.equal(snapshot.photoHeight,4000);
+ assert.equal(snapshot.alpha[100*768+100],255);
+ records.set('latest',{photo:'otro avance'});
  panel.nodes['#object-save'].onclick({preventDefault(){throw Error('Descarga válida bloqueada');}});
  const cleanup=timers.find(t=>t.delay===0);assert(cleanup);cleanup.fn();
  assert.equal(terminated,1);assert.equal(overlay.style.display,'none');assert.equal(canvas.width,1);assert.equal(panel.nodes['#object-save'].hidden,true);
  assert.equal(vm.runInContext('modelReady || loadingModel || !!image || !!mask',context),false);
+ // A new photo has no object; loading restores the shape without starting a worker.
+ image.src='blob:photo-without-object';context.workingPhoto=new Blob(['edited']);
+ const count=workers.length;
+ await panel.nodes['#object-load-coordinates'].onclick();
+ assert.equal(workers.length,count);
+ assert.equal(vm.runInContext('mask.alpha[100*768+100]',context),255);
+ assert.equal(vm.runInContext('mask.alpha.reduce((n,v)=>n+(v?1:0),0)',context),1);
+ assert.deepEqual(outputs.at(-1),[3000,4000]);
+ assert(records.has('object-selection-coordinates-v1'));
+ // Same framing at a different resolution scales the saved mask.
+ image.naturalWidth=1500;image.naturalHeight=2000;
+ await panel.nodes['#object-load-coordinates'].onclick();
+ assert.deepEqual(outputs.at(-1),[1500,2000]);
+ image.naturalWidth=1600;image.naturalHeight=1600;
+ await panel.nodes['#object-load-coordinates'].onclick();
+ assert(panel.nodes['#object-status'].textContent.includes('otra proporción'));
+ image.naturalWidth=3000;image.naturalHeight=4000;
+ // Simulate a reload: a fresh module context reads the same persistent database.
+ context.workspaceTab='frame';observers[0].callback();context.workspaceTab='cut';
+ const freshContext=vm.createContext({...context});
+ vm.runInContext(fs.readFileSync('selection-mask.js','utf8').replaceAll('export function','function'),freshContext);
+ vm.runInContext(code,freshContext);
+ await panel.nodes['#object-load-coordinates'].onclick();
+ assert.equal(vm.runInContext('mask.alpha[100*768+100]',freshContext),255);
+ assert.equal(workers.length,count);
  panel.nodes['#object-area'].onclick();await panel.nodes['#object-start'].onclick();
- context.workspaceTab='frame';observers[0].callback();assert.equal(terminated,2);assert.equal(canvas.width,1);
+ freshContext.workspaceTab='frame';observers[2].callback();assert.equal(terminated,2);assert.equal(canvas.width,1);
  for(const t of timers.filter(t=>t.delay===60000))t.fn();
- console.log('OK: pincel antes/durante carga, marcas conservadas, imagen única, PNG de tamaño original y liberación al descargar/salir.');
+ console.log('OK: pincel y descarga; coordenadas persistentes tras descarga/cambio de foto/recarga, sin IA, escalado y validación de proporción.');
 })();
