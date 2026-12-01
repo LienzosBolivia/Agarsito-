@@ -1007,7 +1007,7 @@ async function runFsrcnn(image,adapter,modelUrl,started,large) {
   }
 }
 
-async function exportSelectedPixels({photo,alpha,maskWidth,maskHeight}){
+async function exportSelectedPixels({photo,alpha,maskWidth,maskHeight,allowEmpty=false}){
  const image=await createImageBitmap(photo);
  let encoder,finished=false;
  try{
@@ -1034,7 +1034,7 @@ async function exportSelectedPixels({photo,alpha,maskWidth,maskHeight}){
    }
    await encoder.write(band,rows);
   }
-  if(!visible)throw Error('El recorte no contiene píxeles visibles. Probá la selección sobre la foto original.');
+  if(!visible && !allowEmpty)throw Error('El recorte no contiene píxeles visibles. Probá la selección sobre la foto original.');
   const result=await encoder.finish();finished=true;return result;
  }finally{if(!finished)await encoder?.abort();image.close();}
 }
@@ -5271,5 +5271,5 @@ exportWorkspace.onclick = async () => {
 };
 selectWorkspaceTool('frame');
 </script>
-<script type="module" src="./object-selector.js?v=10"></script>
+<script type="module" src="./object-selector.js?v=11"></script>
 </html>

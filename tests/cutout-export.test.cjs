@@ -14,5 +14,6 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
  assert.equal(exported[0][8],123,'Conserva RGB de la foto original');
  await assert.rejects(()=>context.exportSelectedPixels({photo:{width:4,height:2},alpha:new Uint8Array([0,0]),maskWidth:2,maskHeight:1}),/píxeles visibles/);
  assert(aborted);
+ const empty=await context.exportSelectedPixels({photo:{width:4,height:2},alpha:new Uint8Array([0,0]),maskWidth:2,maskHeight:1,allowEmpty:true});assert.equal(empty.png.width,4);
  console.log('OK: recorte con alfa real, posición y tamaño completos, RGB original y rechazo de PNG vacío.');
 })();

@@ -25,7 +25,7 @@ const fs=require('node:fs');
   async convertToBlob(){outputs.push([this.width,this.height]);return new Blob(['png']);}
   addEventListener(){}
  }
- const ids=['start','area','mode','brush','clear-area','reset','status','save','save-coordinates','load-coordinates','invert'];
+ const ids=['start','area','mode','brush','clear-area','reset','status','save','save-coordinates','load-coordinates','invert','delete'];
  const panel=new Node();panel.nodes=Object.fromEntries(ids.map(id=>['#object-'+id,new Node()]));
  panel.nodes['#object-mode'].value='paint';panel.nodes['#object-brush'].value='8';
  const image=new Node('IMG');image.naturalWidth=3000;image.naturalHeight=4000;image.src='blob:active';

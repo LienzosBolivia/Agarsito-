@@ -9,6 +9,7 @@ panel.innerHTML=`<h2>Seleccionar objeto con IA</h2>
 <label>Tamaño de pincel <input id="object-brush" type="range" min="1" max="30" value="8"> %</label>
 <button id="object-clear-area" disabled>Quitar límite de área</button>
 <p>Pintá toda la zona permitida (por ejemplo, el traje). Después elegí Incluir y tocá el objeto: la IA seleccionará solamente dentro de lo pintado. Azul: área permitida. Verde: selección final.</p>
+<button id="object-delete" type="button" disabled>Eliminar área seleccionada</button>
 <label><input id="object-invert" type="checkbox" disabled> Invertir selección</label>
 <button id="object-reset" disabled>Nueva selección</button>
 <div style="display:flex;gap:5px;flex-wrap:wrap">
@@ -37,7 +38,7 @@ function selectedMask(){
  const alpha=clipSelection(mask.alpha,mask.width,mask.height,allowed,area.width,area.height);
  return {...mask,alpha:inverted ? invertSelection(alpha) : alpha};
 }
-function lock(value){busySelection=value;el('invert').disabled=value||drawing||!mask;el('start').disabled=value||loadingModel||modelReady;el('area').disabled=value;el('reset').disabled=value||!image||drawing;el('mode').disabled=value;el('brush').disabled=value;el('clear-area').disabled=value||!hasArea;el('save-coordinates').disabled=value||drawing||!mask;el('load-coordinates').disabled=value||drawing;refreshHistoryButtons();}
+function lock(value){busySelection=value;el('delete').disabled=value||drawing||!mask;el('invert').disabled=value||drawing||!mask;el('start').disabled=value||loadingModel||modelReady;el('area').disabled=value;el('reset').disabled=value||!image||drawing;el('mode').disabled=value;el('brush').disabled=value;el('clear-area').disabled=value||!hasArea;el('save-coordinates').disabled=value||drawing||!mask;el('load-coordinates').disabled=value||drawing;refreshHistoryButtons();}
 function clearDownload(){if(link) URL.revokeObjectURL(link);link=undefined;el('save').hidden=true;el('save').removeAttribute('href');}
 function draw(){
  ctx.clearRect(0,0,canvas.width,canvas.height);
@@ -47,9 +48,9 @@ function draw(){
  for(let i=0;i<mask.alpha.length;i++){pixels.data[i*4]=20;pixels.data[i*4+1]=180;pixels.data[i*4+2]=110;pixels.data[i*4+3]=mask.alpha[i]?100:0;}mc.putImageData(pixels,0,0);ctx.drawImage(m,0,0,canvas.width,canvas.height);}
  for(const p of points){ctx.beginPath();ctx.arc(p.x*canvas.width,p.y*canvas.height,5,0,Math.PI*2);ctx.fillStyle=p.label?'#00f090':'#ff4040';ctx.fill();ctx.strokeStyle='white';ctx.stroke();}
 }
-async function exportMask(){
- clearDownload();const version=requestVersion;const mask=selectedMask();if(!mask)return;
- if(!mask.alpha.some(value=>value>0))throw Error('No se detectó una parte. Probá otro toque.');
+async function exportMask(override,allowEmpty=false){
+ clearDownload();const version=requestVersion;const mask=override || selectedMask();if(!mask)return;
+ if(!allowEmpty && !mask.alpha.some(value=>value>0))throw Error('No se detectó una parte. Probá otro toque.');
  let exportWorker,exportUrl;
  let png;
  try{
@@ -63,12 +64,12 @@ async function exportMask(){
   const result=await new Promise((resolve,reject)=>{
    exportWorker.onmessage=({data})=>data.png?resolve(data):reject(Error(data.error || 'No se pudo exportar el recorte.'));
    exportWorker.onerror=()=>reject(Error('El navegador interrumpió la exportación del recorte.'));
-   exportWorker.postMessage({cutoutJob:{photo,alpha,maskWidth:mask.width,maskHeight:mask.height}},[alpha.buffer]);
+   exportWorker.postMessage({cutoutJob:{photo,alpha,maskWidth:mask.width,maskHeight:mask.height,allowEmpty}},[alpha.buffer]);
   });
   png=result.png;
  }finally{exportWorker?.terminate();if(exportUrl)URL.revokeObjectURL(exportUrl);}
  if(version!==requestVersion)return;
- link=URL.createObjectURL(png);el('save').href=link;el('save').hidden=false;
+ link=URL.createObjectURL(png);el('save').href=link;el('save').hidden=false;return png;
 }
 function fail(error){el('status').textContent=error.message||String(error);lock(false);}
 function prepareImage(){
@@ -176,6 +177,18 @@ async function finishBrush(){
 }
 canvas.onpointerup=finishBrush;canvas.onpointercancel=finishBrush;canvas.onlostpointercapture=finishBrush;
 el('clear-area').onclick=async()=>{if(busySelection)return;beginSelectionAction();hasArea=false;areaCtx.clearRect(0,0,area.width,area.height);commitSelectionAction();draw();lock(true);try{await exportMask();el('status').textContent='Límite eliminado.';}catch(e){fail(e);}finally{lock(false);}};
+el('delete').onclick=async()=>{
+ if(busySelection||editorBusy||drawing||!image||!sameSource())return;
+ const selected=selectedMask();if(!selected?.alpha.some(value=>value>0))return;
+ rememberWorkspaceChange();lock(true);busy(true);
+ try{
+  const png=await exportMask({...selected,alpha:invertSelection(selected.alpha)},true);
+  if(!png)return;
+  setWorkingPhoto(png,'Imagen con área eliminada',true);
+  workspaceStatus.textContent='Área eliminada. Podés recuperarla con Deshacer.';
+ }catch(error){el('status').textContent=error.message || String(error);}
+ finally{lock(false);busy(false);await saveLatestWork();syncWorkspaceView();}
+};
 el('invert').onchange=async()=>{
  if(busySelection||editorBusy||drawing||!mask){el('invert').checked=inverted;return;}
  const next=el('invert').checked;beginSelectionAction();inverted=next;commitSelectionAction();lock(true);
