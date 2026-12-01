@@ -1007,6 +1007,38 @@ async function runFsrcnn(image,adapter,modelUrl,started,large) {
   }
 }
 
+async function exportSelectedPixels({photo,alpha,maskWidth,maskHeight}){
+ const image=await createImageBitmap(photo);
+ let encoder,finished=false;
+ try{
+  const {width,height}=image;
+  if(width*height>64000000 || Math.max(width,height)>16384)throw Error('El recorte supera los límites de tamaño.');
+  if(alpha.length!==maskWidth*maskHeight)throw Error('La máscara del recorte no es válida.');
+  encoder=createBandPng(width,height);
+  const tileWidth=Math.min(2048,width),bandHeight=32;
+  const canvas=new OffscreenCanvas(tileWidth,bandHeight),ctx=canvas.getContext('2d',{willReadFrequently:true});
+  let visible=false;
+  for(let top=0;top<height;top+=bandHeight){
+   const rows=Math.min(bandHeight,height-top),band=new Uint8Array(width*rows*4);
+   for(let left=0;left<width;left+=tileWidth){
+    const cols=Math.min(tileWidth,width-left);ctx.clearRect(0,0,tileWidth,bandHeight);
+    ctx.drawImage(image,left,top,cols,rows,0,0,cols,rows);
+    const pixels=ctx.getImageData(0,0,cols,rows).data;
+    for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){
+     const mx=Math.min(maskWidth-1,Math.floor((left+x)*maskWidth/width)),my=Math.min(maskHeight-1,Math.floor((top+y)*maskHeight/height));
+     const offset=(y*cols+x)*4;
+     pixels[offset+3]=Math.round(pixels[offset+3]*alpha[my*maskWidth+mx]/255);
+     if(pixels[offset+3])visible=true;
+    }
+    for(let y=0;y<rows;y++)band.set(pixels.subarray(y*cols*4,(y+1)*cols*4),(y*width+left)*4);
+   }
+   await encoder.write(band,rows);
+  }
+  if(!visible)throw Error('El recorte no contiene píxeles visibles. Probá la selección sobre la foto original.');
+  const result=await encoder.finish();finished=true;return result;
+ }finally{if(!finished)await encoder?.abort();image.close();}
+}
+
 async function applyMeshAtOriginalSize({photo,overlay,placement}) {
   const image=await createImageBitmap(photo);
   let mesh,encoder,finished=false;
@@ -1070,6 +1102,10 @@ async function applyMeshAtOriginalSize({photo,overlay,placement}) {
 
 self.onmessage = async ({data}) => {
   if (data.hybridCpuTask) return runHybridCpu(data);
+  if(data.cutoutJob){
+    try{self.postMessage(await exportSelectedPixels(data.cutoutJob));}catch(error){self.postMessage({error:error.message});}
+    return;
+  }
   if (data.meshJob) {
     try { self.postMessage(await applyMeshAtOriginalSize(data.meshJob)); }
     catch(error) { self.postMessage({error:error.message}); }
@@ -3356,7 +3392,7 @@ let meshResult,meshUrl,meshPreviewBlob,meshPreviewUrl;
 const meshFile=document.querySelector('#mesh-file');
 const meshPlacement=document.querySelector('#mesh-placement');
 const meshPosition=['mesh-x','mesh-y','mesh-scale'].map(id=>document.getElementById(id));
-meshFile.onchange=()=>{clearMesh();meshPlacement.hidden=!meshFile.files.length;refreshMeshControls();};
+meshFile.onchange=()=>{meshPosition.forEach((input,i)=>input.value=i===2?'100':'0');clearMesh();meshPlacement.hidden=!meshFile.files.length;refreshMeshControls();};
 meshPosition.forEach(input=>input.oninput=()=>{clearMesh();refreshMeshControls();});
 let catalog;
 
@@ -5244,5 +5280,5 @@ exportWorkspace.onclick = async () => {
 };
 selectWorkspaceTool('frame');
 </script>
-<script type="module" src="./object-selector.js?v=9"></script>
+<script type="module" src="./object-selector.js?v=10"></script>
 </html>

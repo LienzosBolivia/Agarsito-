@@ -31,9 +31,9 @@ const fs=require('node:fs');
  const image=new Node('IMG');image.naturalWidth=3000;image.naturalHeight=4000;image.src='blob:active';
  const view=new Node('FIGURE');view.nodes={img:image};
  const stage=new Node();stage.nodes={'.stage-view.is-active':view};stage.clientLeft=stage.clientTop=0;
- class Worker {constructor(){workers.push(this);}postMessage(data){this.message=data;}terminate(){terminated++;}}
+ class Worker {constructor(url){this.export=String(url).startsWith('blob:');if(!this.export)workers.push(this);}postMessage(data){if(data.cutoutJob){outputs.push([image.naturalWidth,image.naturalHeight]);queueMicrotask(()=>this.onmessage({data:{png:new Blob(['export'])}}));}else this.message=data;}terminate(){if(!this.export)terminated++;}}
  class Observer {constructor(callback){this.callback=callback;observers.push(this);}observe(){}}
- const context=vm.createContext({console,Blob,URL,Uint8Array,Math,Number,Worker,stage,
+ const context=vm.createContext({console,Blob,URL,Uint8Array,Math,Number,Worker,stage,fetch:async()=>({blob:async()=>new Blob(['photo'])}),modelWorkerCode:()=>'',
   openEditDatabase:db,editDatabase:Promise.resolve(db),restoringDraft:false,workspaceStatus:new Node(),undoWorkspace:new Node(),redoWorkspace:new Node(),queueMicrotask,saveLatestWork(){},latestWork(){return {photo:context.workingPhoto,colors:[],strokes:[],eraseStrokes:[]};},recoverWork(){throw Error('Una acción SAM no debe recargar la foto');},editorBusy:false,eraseMode:false,workspaceTab:'cut',cutoutBlob:undefined,workingPhoto:new Blob(['photo']),
   document:{createElement:tag=>tag==='section'?panel:new Node(tag.toUpperCase()),getElementById:()=>new Node(),addEventListener(){}},
   OffscreenCanvas:class extends Node {constructor(w,h){super('CANVAS');this.width=w;this.height=h;}},

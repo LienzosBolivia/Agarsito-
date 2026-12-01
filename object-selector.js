@@ -50,12 +50,23 @@ function draw(){
 async function exportMask(){
  clearDownload();const version=requestVersion;const mask=selectedMask();if(!mask)return;
  if(!mask.alpha.some(value=>value>0))throw Error('No se detectó una parte. Probá otro toque.');
- const x=0,y=0,w=imageWidth(),h=imageHeight();
- const output=new OffscreenCanvas(w,h),out=output.getContext('2d');
- const m=new OffscreenCanvas(mask.width,mask.height),mc=m.getContext('2d'),pixels=mc.createImageData(mask.width,mask.height);
- for(let i=0;i<mask.alpha.length;i++)pixels.data[i*4+3]=mask.alpha[i];
- mc.putImageData(pixels,0,0);out.drawImage(image,-x,-y);out.globalCompositeOperation='destination-in';out.imageSmoothingEnabled=false;out.drawImage(m,-x,-y,imageWidth(),imageHeight());
- const png=await output.convertToBlob({type:'image/png'});output.width=output.height=m.width=m.height=1;
+ let exportWorker,exportUrl;
+ let png;
+ try{
+  const photo=image.tagName==='IMG'
+   ? await (await fetch(image.currentSrc || image.src)).blob()
+   : await new Promise((resolve,reject)=>image.toBlob(blob=>blob?resolve(blob):reject(Error('No se pudo leer la imagen activa.')),'image/png'));
+  if(version!==requestVersion)return;
+  exportUrl=URL.createObjectURL(new Blob([modelWorkerCode('restore-worker')],{type:'text/javascript'}));
+  exportWorker=new Worker(exportUrl,{type:'module'});
+  const alpha=new Uint8Array(mask.alpha);
+  const result=await new Promise((resolve,reject)=>{
+   exportWorker.onmessage=({data})=>data.png?resolve(data):reject(Error(data.error || 'No se pudo exportar el recorte.'));
+   exportWorker.onerror=()=>reject(Error('El navegador interrumpió la exportación del recorte.'));
+   exportWorker.postMessage({cutoutJob:{photo,alpha,maskWidth:mask.width,maskHeight:mask.height}},[alpha.buffer]);
+  });
+  png=result.png;
+ }finally{exportWorker?.terminate();if(exportUrl)URL.revokeObjectURL(exportUrl);}
  if(version!==requestVersion)return;
  link=URL.createObjectURL(png);el('save').href=link;el('save').hidden=false;
 }
