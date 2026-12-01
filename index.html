@@ -1015,9 +1015,14 @@ async function applyMeshAtOriginalSize({photo,overlay,placement}) {
     if(width*height>64000000 || Math.max(width,height)>16384){
       throw Error('La malla admite hasta 64 megapíxeles y 16.384 píxeles por lado.');
     }
-    mesh=await createImageBitmap(overlay);
+    // Catalog PNGs reach 30 MP. Resize during decode instead of uploading
+    // their full-size surfaces to the mobile canvas compositor.
+    const overlaySide=Math.min(2048,Math.max(width,height));
+    const targetWidth=placement ? Math.max(1,Math.round(width*placement.scale)) : width;
+    const decodeWidth=Math.max(1,Math.min(overlaySide,targetWidth));
+    mesh=await createImageBitmap(overlay,{resizeWidth:decodeWidth,resizeQuality:'high'});
     const rect=placement ? [placement.x*width,placement.y*height,placement.scale*width,placement.scale*width*mesh.height/mesh.width] : [0,0,width,height];
-    const large=width*height>16000000 || Math.max(width,height)>8192;
+    const large=width*height>4000000 || Math.max(width,height)>4096;
     function draw(widthOut,heightOut) {
       const ctx=new OffscreenCanvas(widthOut,heightOut).getContext('2d');
       ctx.imageSmoothingQuality='high';
@@ -1025,7 +1030,13 @@ async function applyMeshAtOriginalSize({photo,overlay,placement}) {
       ctx.drawImage(mesh,rect[0]*widthOut/width,rect[1]*heightOut/height,rect[2]*widthOut/width,rect[3]*heightOut/height);
       return ctx.canvas.convertToBlob({type:'image/png'});
     }
-    if(!large) return {png:await draw(width,height),width,height};
+    const previewScale=Math.min(1,1200/Math.max(width,height));
+    const previewWidth=Math.max(1,Math.round(width*previewScale)),previewHeight=Math.max(1,Math.round(height*previewScale));
+    if(!large){
+      const png=await draw(width,height);
+      const preview=previewScale<1 ? await draw(previewWidth,previewHeight) : png;
+      return {png,preview,width,height};
+    }
     encoder=createBandPng(width,height);
     const bandHeight=64,tileWidth=Math.min(4096,width);
     const canvas=new OffscreenCanvas(tileWidth,bandHeight);
@@ -1048,8 +1059,7 @@ async function applyMeshAtOriginalSize({photo,overlay,placement}) {
     }
     const {png}=await encoder.finish();
     finished=true;
-    const scale=Math.min(1,1600/Math.max(width,height));
-    const preview=await draw(Math.max(1,Math.round(width*scale)),Math.max(1,Math.round(height*scale)));
+    const preview=await draw(previewWidth,previewHeight);
     return {png,preview,width,height};
   } finally {
     if(!finished) await encoder?.abort();
@@ -3396,6 +3406,7 @@ function showMesh(png,preview) {
   meshPreview.src=meshPreviewUrl || meshUrl;
   meshView.hidden = useMesh.hidden = false;
   saveMesh.href = meshUrl;
+  syncWorkspaceView();
 }
 catalogMesh.oninput = () => {
   meshFile.value="";meshPlacement.hidden=true;
