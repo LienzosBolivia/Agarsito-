@@ -3485,19 +3485,36 @@ const meshSeparate=document.querySelector('#mesh-separate');
 const meshAdjust=document.querySelector('#mesh-adjust');
 const meshAdjustControls=document.querySelector('#mesh-adjust-controls');
 const meshTransformInputs=['mesh-shift-x','mesh-shift-y','mesh-size'].map(id=>document.getElementById(id));
-function activeMeshPlacement(){
- return meshAdjust.checked ? {x:Number(meshTransformInputs[0].value)/100,y:Number(meshTransformInputs[1].value)/100,scale:Number(meshTransformInputs[2].value)/100} : undefined;
+let meshTransformState={x:0,y:0,scale:1};
+function setMeshTransformState(value){
+ const values=[Number(value?.x ?? 0)*100,Number(value?.y ?? 0)*100,Number(value?.scale ?? 1)*100];
+ const defaults=[[-5,5],[-5,5],[90,110]];
+ meshTransformInputs.forEach((input,i)=>{
+  const percent=Number.isFinite(values[i])?Number(values[i].toFixed(2)):(i===2?100:0);
+  // Old saved transforms can be outside the new precision range. Never let
+  // range input clamping silently replace their position or size.
+  input.min=String(Math.min(defaults[i][0],percent));input.max=String(Math.max(defaults[i][1],percent));input.value=String(percent);
+ });
+ meshTransformState={x:Number(meshTransformInputs[0].value)/100,y:Number(meshTransformInputs[1].value)/100,scale:Number(meshTransformInputs[2].value)/100};
 }
-function updateMeshPlacement(){
+function activeMeshPlacement(){
+ return meshAdjust.checked ? {...meshTransformState} : undefined;
+}
+function updateMeshPlacement(changedInput){
+ const index=meshTransformInputs.indexOf(changedInput);
+ if(index>=0){
+  const key=['x','y','scale'][index],value=Number(changedInput.value)/100;
+  if(Number.isFinite(value))meshTransformState={...meshTransformState,[key]:value};
+ }
  meshAdjustControls.hidden=!meshAdjust.checked;
  if(separateMeshLayer){const placement=activeMeshPlacement();if(placement)placement.anchor=separateMeshLayer.anchor;separateMeshLayer={...separateMeshLayer,placement};syncSeparateMeshView();}
  else clearMesh();
  refreshMeshControls();saveLatestWork();
 }
 meshAdjust.onchange=()=>{const applied=!!meshResult;updateMeshPlacement();if(applied && !separateMeshLayer && !editorBusy)meshButton.onclick();};
-meshTransformInputs.forEach(input=>input.oninput=updateMeshPlacement);
+meshTransformInputs.forEach(input=>input.oninput=()=>updateMeshPlacement(input));
 const meshFile=document.querySelector('#mesh-file');
-meshFile.onchange=()=>{meshTransformInputs.forEach((input,i)=>input.value=i===2?'100':'0');clearMesh();refreshMeshControls();};
+meshFile.onchange=()=>{setMeshTransformState();clearMesh();refreshMeshControls();};
 let catalog;
 
 async function catalogAsset(group, number) {
@@ -4942,7 +4959,7 @@ function clearSeparateMeshLayer(){
 }
 function setSeparateMeshLayer(layer){
  clearSeparateMeshLayer();
- if(layer.placement)layer={...layer,placement:{...layer.placement,anchor:layer.anchor || layer.placement.anchor}};
+ if(layer.placement){setMeshTransformState(layer.placement);layer={...layer,placement:meshAdjust.checked?{...meshTransformState,anchor:layer.anchor || layer.placement.anchor}:undefined};}
  separateMeshLayer=layer;
  separateMeshUrl=URL.createObjectURL(layer.preview || layer.overlay);separateMeshImage.src=separateMeshUrl;
  acceptMeshLayer.hidden=false;syncWorkspaceView();
@@ -4957,7 +4974,7 @@ function syncSeparateMeshView(){
  const r=image.getBoundingClientRect(),parent=stage.getBoundingClientRect();
  if(!r.width || !r.height){separateMeshStage.style.display='none';return;}
  separateMeshStage.style.display='block';
- const placement=separateMeshLayer.placement || {x:0,y:0,scale:1};
+ const placement=activeMeshPlacement() || {x:0,y:0,scale:1};
  const anchor=separateMeshLayer.anchor || placement.anchor || {x:.5,y:.5};
  for(const [name,value] of Object.entries({left:(r.left-parent.left-stage.clientLeft+(placement.x+anchor.x*(1-placement.scale))*r.width)+'px',top:(r.top-parent.top-stage.clientTop+(placement.y+anchor.y*(1-placement.scale))*r.height)+'px',width:(r.width*placement.scale)+'px',height:(r.height*placement.scale)+'px','max-width':'none','max-height':'none','margin':'0'}))separateMeshImage.style.setProperty(name,value,'important');
 }
@@ -5379,7 +5396,7 @@ async function recoverWork(draft) {
       if (draft.meshResult) showMesh(draft.meshResult,draft.meshPreviewBlob,draft.meshDimensions);
       meshSeparate.checked=!!draft.keepMeshSeparate;
       meshAdjust.checked=!!draft.meshAdjust;meshAdjustControls.hidden=!meshAdjust.checked;
-      meshTransformInputs.forEach((input,i)=>input.value=draft.meshTransform?.[i] ?? (i===2?'100':'0'));
+      setMeshTransformState(draft.separateMeshLayer?.placement || {x:Number(draft.meshTransform?.[0] ?? 0)/100,y:Number(draft.meshTransform?.[1] ?? 0)/100,scale:Number(draft.meshTransform?.[2] ?? 100)/100});
       if(draft.separateMeshLayer)setSeparateMeshLayer(draft.separateMeshLayer);
       strokes=JSON.parse(JSON.stringify(draft.strokes || []));
       marking=!!draft.marking;
