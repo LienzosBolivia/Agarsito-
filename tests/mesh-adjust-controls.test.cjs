@@ -1,7 +1,7 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const html=fs.readFileSync('index.html','utf8');
 const elements={'mesh-adjust':{checked:false},'mesh-adjust-controls':{hidden:true},'mesh-shift-x':{value:'0'},'mesh-shift-y':{value:'0'},'mesh-size':{value:'100'}};
-const context=vm.createContext({Number,separateMeshLayer:undefined,document:{querySelector:id=>elements[id.slice(1)],getElementById:id=>elements[id]},clearMesh(){},refreshMeshControls(){},saveLatestWork(){},syncSeparateMeshView(){}});
+const context=vm.createContext({Number,meshResult:undefined,editorBusy:false,separateMeshLayer:undefined,document:{querySelector:id=>elements[id.slice(1)],getElementById:id=>elements[id]},clearMesh(){},refreshMeshControls(){},saveLatestWork(){},syncSeparateMeshView(){}});
 const code='const meshAdjust='+html.split('const meshAdjust=')[1].split('const meshFile=')[0];vm.runInContext(code,context);
 assert.equal(context.activeMeshPlacement(),undefined);assert.equal(elements['mesh-adjust-controls'].hidden,true);
 elements['mesh-adjust'].checked=true;elements['mesh-adjust'].onchange();assert.equal(elements['mesh-adjust-controls'].hidden,false);
@@ -9,4 +9,7 @@ elements['mesh-shift-x'].value='10';elements['mesh-shift-y'].value='20';elements
 context.separateMeshLayer={overlay:'original'};elements['mesh-size'].oninput();
 assert.equal(context.separateMeshLayer.placement.x,.1);assert.equal(context.separateMeshLayer.placement.y,.2);assert.equal(context.separateMeshLayer.placement.scale,.5);
 elements['mesh-adjust'].checked=false;elements['mesh-adjust'].onchange();assert.equal(elements['mesh-adjust-controls'].hidden,true);assert.equal(context.separateMeshLayer.placement,undefined);
+elements['mesh-adjust'].checked=true;elements['mesh-adjust'].onchange();assert.equal(context.separateMeshLayer.placement.scale,.5,'Conserva el ajuste al volver a marcar');
+assert(html.includes('id="mesh-shift-x" type="range" min="-5" max="5" step="0.01"'));
+assert(html.includes('id="mesh-size" type="range" min="90" max="110" step="0.01"'));
 console.log('OK: barras ocultas por defecto, ajuste opcional de capa separada y vuelta a posición original al desmarcar.');

@@ -1124,7 +1124,14 @@ async function applyMeshAtOriginalSize({photo,overlay,nativeSize=false,placement
           ? 'Tienen diferente resolución; se ajustó la capa al lienzo completo conservando la proporción.'
           : 'Aviso: tienen distinta proporción. Se aplicó la capa igualmente; el objeto puede verse deformado o desalineado.')
       : '';
-    const rect=placement ? [placement.x*width,placement.y*height,placement.scale*width,placement.scale*height] : [0,0,width,height];
+    let anchor=placement?.anchor || {x:.5,y:.5};
+    if(placement && !placement.anchor){
+      const scale=Math.min(1,1024/Math.max(mesh.width,mesh.height));
+      const sample=new OffscreenCanvas(Math.max(1,Math.round(mesh.width*scale)),Math.max(1,Math.round(mesh.height*scale))),sc=sample.getContext('2d',{willReadFrequently:true});
+      sc.drawImage(mesh,0,0,sample.width,sample.height);
+      anchor=meshVisibleAnchor(sc.getImageData(0,0,sample.width,sample.height).data,sample.width,sample.height);sample.width=sample.height=1;
+    }
+    const rect=placement ? [(placement.x+anchor.x*(1-placement.scale))*width,(placement.y+anchor.y*(1-placement.scale))*height,placement.scale*width,placement.scale*height] : [0,0,width,height];
     const large=width*height>4000000 || Math.max(width,height)>4096;
     function draw(widthOut,heightOut) {
       const ctx=new OffscreenCanvas(widthOut,heightOut).getContext('2d');
@@ -1653,9 +1660,9 @@ self.onmessage = async ({data}) => {
 <label><input id="mesh-separate" type="checkbox"> Mantener malla separada para ajustar solo el color de la foto</label>
 <label><input id="mesh-adjust" type="checkbox"> Ajustar posición y tamaño de la malla</label>
 <div id="mesh-adjust-controls" hidden>
-<label>Horizontal <input id="mesh-shift-x" type="range" min="-100" max="100" value="0"></label>
-<label>Vertical <input id="mesh-shift-y" type="range" min="-100" max="100" value="0"></label>
-<label>Tamaño (%) <input id="mesh-size" type="range" min="1" max="200" value="100"></label>
+<label>Horizontal <input id="mesh-shift-x" type="range" min="-5" max="5" step="0.01" value="0"></label>
+<label>Vertical <input id="mesh-shift-y" type="range" min="-5" max="5" step="0.01" value="0"></label>
+<label>Tamaño (%) <input id="mesh-size" type="range" min="90" max="110" step="0.01" value="100"></label>
 </div>
 <button id="apply-mesh" disabled>Aplicar malla</button>
 <p id="mesh-status" role="status"></p>
@@ -3483,11 +3490,11 @@ function activeMeshPlacement(){
 }
 function updateMeshPlacement(){
  meshAdjustControls.hidden=!meshAdjust.checked;
- if(separateMeshLayer){separateMeshLayer={...separateMeshLayer,placement:activeMeshPlacement()};syncSeparateMeshView();}
+ if(separateMeshLayer){const placement=activeMeshPlacement();if(placement)placement.anchor=separateMeshLayer.anchor;separateMeshLayer={...separateMeshLayer,placement};syncSeparateMeshView();}
  else clearMesh();
  refreshMeshControls();saveLatestWork();
 }
-meshAdjust.onchange=updateMeshPlacement;
+meshAdjust.onchange=()=>{const applied=!!meshResult;updateMeshPlacement();if(applied && !separateMeshLayer && !editorBusy)meshButton.onclick();};
 meshTransformInputs.forEach(input=>input.oninput=updateMeshPlacement);
 const meshFile=document.querySelector('#mesh-file');
 meshFile.onchange=()=>{meshTransformInputs.forEach((input,i)=>input.value=i===2?'100':'0');clearMesh();refreshMeshControls();};
@@ -3562,10 +3569,11 @@ meshButton.onclick = async () => {
     const overlay=custom || await catalogAsset('mallas',number);
     if(meshSeparate.checked){
       const thumbnail=await createImageBitmap(overlay,{resizeWidth:1024,resizeQuality:'high'});
-      let preview;
+      let preview,anchor;
       try{
         const canvas=new OffscreenCanvas(thumbnail.width,thumbnail.height);
         canvas.getContext('2d').drawImage(thumbnail,0,0);
+        anchor=meshVisibleAnchor(canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data,canvas.width,canvas.height);
         preview=await canvas.convertToBlob({type:'image/png'});canvas.width=canvas.height=1;
       }finally{thumbnail.close();}
       if(source.blob!==workingPhoto)setWorkingPhoto(source.blob,'Foto base de la malla',true);
@@ -3579,7 +3587,7 @@ meshButton.onclick = async () => {
           dimensionsNotice='Capa: '+w+' × '+h+' px. Foto: '+bw+' × '+bh+' px. '+(w===bw && h===bh?'Las dimensiones coinciden.':same?'Diferente resolución; alineada al lienzo completo.':'Aviso: distinta proporción; la capa puede verse deformada o desalineada.');
         }
       }
-      setSeparateMeshLayer({overlay,preview,nativeSize:!!custom,dimensionsNotice,placement:activeMeshPlacement()});
+      setSeparateMeshLayer({overlay,preview,nativeSize:!!custom,dimensionsNotice,anchor,placement:activeMeshPlacement()});
       meshStatus.textContent='Malla separada. En Color se ajusta solamente la foto base. Aceptá o descargá para fusionarlas.';
       return;
     }
@@ -4841,8 +4849,15 @@ async function fsrcnnTile(ort,session,rgba,w,h,insetX,insetY,tile) {
   }
 }
 
+function meshVisibleAnchor(pixels,width,height){
+ let minX=width,minY=height,maxX=-1,maxY=-1;
+ for(let y=0;y<height;y++)for(let x=0;x<width;x++)if(pixels[(y*width+x)*4+3]>0){
+  minX=Math.min(minX,x);maxX=Math.max(maxX,x);minY=Math.min(minY,y);maxY=Math.max(maxY,y);
+ }
+ return maxX<0?{x:.5,y:.5}:{x:(minX+maxX+1)/(2*width),y:(minY+maxY+1)/(2*height)};
+}
 function modelWorkerCode(id) {
-  const helpers=[loadVerifiedModel];
+  const helpers=[loadVerifiedModel,meshVisibleAnchor];
   if (id==='restore-worker' || id==='compose-worker') helpers.push(fsrcnnLuma,fsrcnnTile);
   return 'const photoBase='+JSON.stringify(document.baseURI)+';\n'+helpers.map(helper=>helper.toString()).join('\n')+'\n'+document.getElementById(id).textContent;
 }
@@ -4926,7 +4941,9 @@ function clearSeparateMeshLayer(){
  separateMeshImage.removeAttribute('src');separateMeshStage.style.display='none';acceptMeshLayer.hidden=true;
 }
 function setSeparateMeshLayer(layer){
- clearSeparateMeshLayer();separateMeshLayer=layer;
+ clearSeparateMeshLayer();
+ if(layer.placement)layer={...layer,placement:{...layer.placement,anchor:layer.anchor || layer.placement.anchor}};
+ separateMeshLayer=layer;
  separateMeshUrl=URL.createObjectURL(layer.preview || layer.overlay);separateMeshImage.src=separateMeshUrl;
  acceptMeshLayer.hidden=false;syncWorkspaceView();
 }
@@ -4941,7 +4958,8 @@ function syncSeparateMeshView(){
  if(!r.width || !r.height){separateMeshStage.style.display='none';return;}
  separateMeshStage.style.display='block';
  const placement=separateMeshLayer.placement || {x:0,y:0,scale:1};
- for(const [name,value] of Object.entries({left:(r.left-parent.left-stage.clientLeft+placement.x*r.width)+'px',top:(r.top-parent.top-stage.clientTop+placement.y*r.height)+'px',width:(r.width*placement.scale)+'px',height:(r.height*placement.scale)+'px','max-width':'none','max-height':'none','margin':'0'}))separateMeshImage.style.setProperty(name,value,'important');
+ const anchor=separateMeshLayer.anchor || placement.anchor || {x:.5,y:.5};
+ for(const [name,value] of Object.entries({left:(r.left-parent.left-stage.clientLeft+(placement.x+anchor.x*(1-placement.scale))*r.width)+'px',top:(r.top-parent.top-stage.clientTop+(placement.y+anchor.y*(1-placement.scale))*r.height)+'px',width:(r.width*placement.scale)+'px',height:(r.height*placement.scale)+'px','max-width':'none','max-height':'none','margin':'0'}))separateMeshImage.style.setProperty(name,value,'important');
 }
 async function renderSeparateMesh(photo,layer){
  let worker,url,timeout;
