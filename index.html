@@ -1051,8 +1051,12 @@ async function applyMeshAtOriginalSize({photo,overlay,nativeSize=false}) {
     // their full-size surfaces to the mobile canvas compositor.
     const decodeWidth=Math.max(1,Math.min(2048,width));
     mesh=await createImageBitmap(overlay,nativeSize ? {} : {resizeWidth:decodeWidth,resizeQuality:'high'});
-    if(nativeSize && (mesh.width!==width || mesh.height!==height)){
-      throw Error('La capa mide '+mesh.width+' × '+mesh.height+' px y la foto '+width+' × '+height+' px. Para mantener la posición exacta, ambas deben tener las mismas dimensiones.');
+    const exactSize=mesh.width===width && mesh.height===height;
+    // Match coordinate recovery: allow resolution changes and pixel rounding,
+    // while preserving the full canvas and every normalized object position.
+    const sameProportions=Math.abs(width/height-mesh.width/mesh.height)<=Math.max(1/height,1/mesh.height);
+    if(nativeSize && !sameProportions){
+      throw Error('La capa mide '+mesh.width+' × '+mesh.height+' px y la foto '+width+' × '+height+' px: tienen distinta proporción. Usá el mismo encuadre, igual que al cargar coordenadas.');
     }
     const rect=[0,0,width,height];
     const large=width*height>4000000 || Math.max(width,height)>4096;
@@ -1082,7 +1086,7 @@ async function applyMeshAtOriginalSize({photo,overlay,nativeSize=false}) {
         const cols=Math.min(tileWidth,width-left);
         ctx.clearRect(0,0,tileWidth,bandHeight);
         ctx.drawImage(image,left,top,cols,rows,0,0,cols,rows);
-        if(nativeSize)ctx.drawImage(mesh,left,top,cols,rows,0,0,cols,rows);
+        if(nativeSize && exactSize)ctx.drawImage(mesh,left,top,cols,rows,0,0,cols,rows);
         else ctx.drawImage(mesh,rect[0]-left,rect[1]-top,rect[2],rect[3]);
         const {data}=ctx.getImageData(0,0,cols,rows);
         const step=cols*4;
@@ -1571,7 +1575,7 @@ self.onmessage = async ({data}) => {
 <input id="catalog-mesh" inputmode="numeric" placeholder="1–3">
 <label for="mesh-file">Seleccionar archivo como capa (PNG conserva transparencia)</label>
 <input id="mesh-file" type="file" accept="image/*">
-<p>La capa conserva su tamaño original y se coloca en su posición exacta. Usá un PNG con las mismas dimensiones que la foto.</p>
+<p>La capa se alinea con toda la foto, sin desplazar el objeto. Si cambia la resolución, se ajusta al lienzo manteniendo la misma proporción, igual que las coordenadas.</p>
 <button id="apply-mesh" disabled>Aplicar malla</button>
 <p id="mesh-status" role="status"></p>
 <figure id="mesh-view" hidden><figcaption>Foto con malla superpuesta</figcaption><img id="mesh-preview" alt="Foto con malla"></figure>
