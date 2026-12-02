@@ -28,11 +28,13 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
  assert.equal(decodes.at(-1).resizeWidth,undefined,'No redimensiona la capa personalizada');
  const layerDraw=draws.find(draw=>draw[0].kind==='native-layer');
  assert.deepEqual(layerDraw.slice(1),[0,0,1000,1400]);
- await assert.rejects(()=>context.applyMeshAtOriginalSize({photo:{width:1000,height:1400},overlay:{width:900,height:1400},nativeSize:true}),/distinta proporción/);
+ const different=await context.applyMeshAtOriginalSize({photo:{width:1000,height:1400},overlay:{width:900,height:1400},nativeSize:true});
+ assert.equal(different.png.width,1000);assert(different.dimensionsNotice.includes('distinta proporción'));
+ assert(different.dimensionsNotice.includes('900 × 1400'));assert(different.dimensionsNotice.includes('1000 × 1400'));
  // Exact dimensions are no longer required when the full-frame proportions match.
  draws.length=0;
  const screenshotCase=await context.applyMeshAtOriginalSize({photo:{width:1760,height:2376,kind:'photo'},overlay:{width:1092,height:1474,kind:'screenshot-layer'},nativeSize:true});
- assert.equal(screenshotCase.png.width,1760);assert.equal(screenshotCase.png.height,2376);
+ assert.equal(screenshotCase.png.width,1760);assert.equal(screenshotCase.png.height,2376);assert(screenshotCase.dimensionsNotice.includes('diferente resolución'));
  const scaled=draws.find(draw=>draw[0].kind==='screenshot-layer');
  assert.deepEqual(scaled.slice(1),[0,0,1760,2376]);
  // A larger layer also maps to the entire smaller image with no centering/crop.

@@ -1055,9 +1055,12 @@ async function applyMeshAtOriginalSize({photo,overlay,nativeSize=false}) {
     // Match coordinate recovery: allow resolution changes and pixel rounding,
     // while preserving the full canvas and every normalized object position.
     const sameProportions=Math.abs(width/height-mesh.width/mesh.height)<=Math.max(1/height,1/mesh.height);
-    if(nativeSize && !sameProportions){
-      throw Error('La capa mide '+mesh.width+' × '+mesh.height+' px y la foto '+width+' × '+height+' px: tienen distinta proporción. Usá el mismo encuadre, igual que al cargar coordenadas.');
-    }
+    const dimensionsNotice=nativeSize
+      ? 'Capa: '+mesh.width+' × '+mesh.height+' px. Foto: '+width+' × '+height+' px. '+
+        (exactSize ? 'Las dimensiones coinciden.' : sameProportions
+          ? 'Tienen diferente resolución; se ajustó la capa al lienzo completo conservando la proporción.'
+          : 'Aviso: tienen distinta proporción. Se aplicó la capa igualmente; el objeto puede verse deformado o desalineado.')
+      : '';
     const rect=[0,0,width,height];
     const large=width*height>4000000 || Math.max(width,height)>4096;
     function draw(widthOut,heightOut) {
@@ -1072,7 +1075,7 @@ async function applyMeshAtOriginalSize({photo,overlay,nativeSize=false}) {
     if(!large){
       const png=await draw(width,height);
       const preview=previewScale<1 ? await draw(previewWidth,previewHeight) : png;
-      return {png,preview,width,height};
+      return {png,preview,width,height,dimensionsNotice};
     }
     encoder=createBandPng(width,height);
     const bandHeight=64,tileWidth=Math.min(4096,width);
@@ -1098,7 +1101,7 @@ async function applyMeshAtOriginalSize({photo,overlay,nativeSize=false}) {
     const {png}=await encoder.finish();
     finished=true;
     const preview=await draw(previewWidth,previewHeight);
-    return {png,preview,width,height};
+    return {png,preview,width,height,dimensionsNotice};
   } finally {
     if(!finished) await encoder?.abort();
     mesh?.close();
@@ -1575,9 +1578,10 @@ self.onmessage = async ({data}) => {
 <input id="catalog-mesh" inputmode="numeric" placeholder="1–3">
 <label for="mesh-file">Seleccionar archivo como capa (PNG conserva transparencia)</label>
 <input id="mesh-file" type="file" accept="image/*">
-<p>La capa se alinea con toda la foto, sin desplazar el objeto. Si cambia la resolución, se ajusta al lienzo manteniendo la misma proporción, igual que las coordenadas.</p>
+<p>La capa se aplica al lienzo completo. Si sus dimensiones o proporción son diferentes, se aplica igualmente y se indica la diferencia debajo.</p>
 <button id="apply-mesh" disabled>Aplicar malla</button>
 <p id="mesh-status" role="status"></p>
+<p id="mesh-dimensions" role="status"></p>
 <figure id="mesh-view" hidden><figcaption>Foto con malla superpuesta</figcaption><img id="mesh-preview" alt="Foto con malla"></figure>
 <button id="use-mesh" hidden>Usar foto con malla para seguir editando</button>
 <a id="save-mesh" download="foto-con-malla.png" hidden>Descargar foto con malla</a>
@@ -3386,6 +3390,7 @@ const meshTools = document.querySelector('#mesh-tools');
 const meshSourceLabel = document.querySelector('#mesh-source');
 const meshButton = document.querySelector('#apply-mesh');
 const meshStatus = document.querySelector('#mesh-status');
+const meshDimensions=document.querySelector('#mesh-dimensions');
 const meshView = document.querySelector('#mesh-view');
 const meshPreview = document.querySelector('#mesh-preview');
 const useMesh = document.querySelector('#use-mesh');
@@ -3431,8 +3436,10 @@ function clearMesh() {
   meshView.hidden = useMesh.hidden = saveMesh.hidden = true;
   saveMesh.removeAttribute('href');
   meshStatus.textContent = '';
+  meshDimensions.textContent='';
 }
-function showMesh(png,preview) {
+function showMesh(png,preview,dimensionsNotice='') {
+  meshDimensions.textContent=dimensionsNotice;
   meshResult=png;
   meshPreviewBlob=preview;
   meshUrl=URL.createObjectURL(png);
@@ -3460,7 +3467,7 @@ meshButton.onclick = async () => {
     const overlay=custom || await catalogAsset('mallas',number);
     url=URL.createObjectURL(new Blob([modelWorkerCode('restore-worker')],{type:'text/javascript'}));
     worker=new Worker(url,{type:'module'});
-    const {png,preview,width,height}=await new Promise((resolve,reject)=>{
+    const {png,preview,width,height,dimensionsNotice}=await new Promise((resolve,reject)=>{
       const watch=()=>{
         clearTimeout(timeout);
         timeout=setTimeout(()=>reject(Error('La malla dejó de avanzar. Mantené la pestaña abierta e intentá de nuevo.')),120000);
@@ -3476,7 +3483,7 @@ meshButton.onclick = async () => {
       watch();
       worker.postMessage({meshJob:{photo:source.blob,overlay,nativeSize:!!custom}});
     });
-    showMesh(png,preview);
+    showMesh(png,preview,dimensionsNotice);
     meshStatus.textContent='Malla aplicada: '+width+' × '+height+' px.';
   } catch(error) {
     clearMesh();
@@ -4996,7 +5003,7 @@ function latestWork() {
   const frameSources=[before,after,composite];
   return {
     version:2,selector:selectionHistoryController?.snapshot(),photo:workingPhoto,cutout:cutoutBlob,cutoutActive:savedCutoutActive,tab:workspaceTab,
-    previousCutout,composedResult,compositeBlob,meshResult,meshPreviewBlob,standaloneEdge,
+    previousCutout,composedResult,compositeBlob,meshResult,meshPreviewBlob,meshDimensions:meshDimensions.textContent,standaloneEdge,
     frame:frameImage ? {source:frameSources.indexOf(frameImage),values:frameControls.map(control=>control.value),fill:frameFill?.image} : undefined,
     colors:colorSliders.map(slider=>slider.value),showColor:compareColor.checked,backgroundColorIsolated:!!backgroundColorEdit,
     restoration:restoreDraftData ? {...restoreDraftData,showImproved:compareRestoration.checked,strength:restoreStrength.value} : undefined,
@@ -5166,7 +5173,7 @@ async function recoverWork(draft) {
           hairTools.hidden=false;
         }
       }
-      if (draft.meshResult) showMesh(draft.meshResult,draft.meshPreviewBlob);
+      if (draft.meshResult) showMesh(draft.meshResult,draft.meshPreviewBlob,draft.meshDimensions);
       strokes=JSON.parse(JSON.stringify(draft.strokes || []));
       marking=!!draft.marking;
       refreshHairControls();
