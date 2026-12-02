@@ -1650,6 +1650,7 @@ self.onmessage = async ({data}) => {
 <label for="mesh-file">Seleccionar archivo como capa (PNG conserva transparencia)</label>
 <input id="mesh-file" type="file" accept="image/*">
 <p>La capa se aplica al lienzo completo. Si sus dimensiones o proporción son diferentes, se aplica igualmente y se indica la diferencia debajo.</p>
+<label><input id="mesh-separate" type="checkbox"> Mantener malla separada para ajustar solo el color de la foto</label>
 <button id="apply-mesh" disabled>Aplicar malla</button>
 <p id="mesh-status" role="status"></p>
 <p id="mesh-dimensions" role="status"></p>
@@ -3466,7 +3467,8 @@ const meshView = document.querySelector('#mesh-view');
 const meshPreview = document.querySelector('#mesh-preview');
 const useMesh = document.querySelector('#use-mesh');
 const saveMesh = document.querySelector('#save-mesh');
-let meshResult,meshUrl,meshPreviewBlob,meshPreviewUrl;
+let meshResult,meshUrl,meshPreviewBlob,meshPreviewUrl,separateMeshLayer,separateMeshUrl;
+const meshSeparate=document.querySelector('#mesh-separate');
 const meshFile=document.querySelector('#mesh-file');
 meshFile.onchange=()=>{clearMesh();refreshMeshControls();};
 let catalog;
@@ -3495,6 +3497,7 @@ function refreshMeshControls() {
   meshSourceLabel.textContent = source.blob ? 'Se aplicará encima de: ' + source.label : '';
   catalogMesh.disabled = editorBusy;
   meshFile.disabled=editorBusy;
+  meshSeparate.disabled=editorBusy;
   meshButton.disabled = editorBusy || !source.blob || (!catalogMesh.value.trim() && !meshFile.files.length);
   useMesh.disabled = editorBusy || !meshResult;
   saveMesh.hidden = !meshResult || editorBusy;
@@ -3536,6 +3539,30 @@ meshButton.onclick = async () => {
   try {
     const custom=meshFile.files[0];
     const overlay=custom || await catalogAsset('mallas',number);
+    if(meshSeparate.checked){
+      const thumbnail=await createImageBitmap(overlay,{resizeWidth:1024,resizeQuality:'high'});
+      let preview;
+      try{
+        const canvas=new OffscreenCanvas(thumbnail.width,thumbnail.height);
+        canvas.getContext('2d').drawImage(thumbnail,0,0);
+        preview=await canvas.convertToBlob({type:'image/png'});canvas.width=canvas.height=1;
+      }finally{thumbnail.close();}
+      if(source.blob!==workingPhoto)setWorkingPhoto(source.blob,'Foto base de la malla',true);
+      let dimensionsNotice='Malla separada: se ajusta al lienzo completo sin modificar los colores de la capa.';
+      if(custom){
+        const bytes=await overlay.slice(0,24).arrayBuffer(),header=new DataView(bytes);
+        if(bytes.byteLength>=24 && header.getUint32(0)===0x89504e47 && header.getUint32(4)===0x0d0a1a0a){
+          await before.decode();
+          const w=header.getUint32(16),h=header.getUint32(20),bw=before.naturalWidth,bh=before.naturalHeight;
+          const same=Math.abs(bw/bh-w/h)<=Math.max(1/bh,1/h);
+          dimensionsNotice='Capa: '+w+' × '+h+' px. Foto: '+bw+' × '+bh+' px. '+(w===bw && h===bh?'Las dimensiones coinciden.':same?'Diferente resolución; alineada al lienzo completo.':'Aviso: distinta proporción; la capa puede verse deformada o desalineada.');
+        }
+      }
+      setSeparateMeshLayer({overlay,preview,nativeSize:!!custom,dimensionsNotice});
+      meshStatus.textContent='Malla separada. En Color se ajusta solamente la foto base. Aceptá o descargá para fusionarlas.';
+      return;
+    }
+    clearSeparateMeshLayer();
     url=URL.createObjectURL(new Blob([modelWorkerCode('restore-worker')],{type:'text/javascript'}));
     worker=new Worker(url,{type:'module'});
     const {png,preview,width,height,dimensionsNotice}=await new Promise((resolve,reject)=>{
@@ -4495,7 +4522,8 @@ picker.onchange = () => {
   saveLatestWork();
 };
 
-function setWorkingPhoto(file, label, fromEdit = false) {
+function setWorkingPhoto(file, label, fromEdit = false, preserveMeshLayer = fromEdit && !!separateMeshLayer) {
+  if(!preserveMeshLayer)clearSeparateMeshLayer();
   if(!restoringDraft && !movingHistory) rememberWorkspaceChange();
   selectionHistoryController?.clear();
   savedCutoutActive = false;
@@ -4858,6 +4886,69 @@ workspaceStatus.setAttribute('role','status');
 actions.append(undoWorkspace,redoWorkspace,exportWorkspace,lockSliders);
 footer.append(actions,workspaceStatus);
 
+const separateMeshStage=document.createElement('div');
+separateMeshStage.style.cssText='position:absolute;inset:0;pointer-events:none;z-index:2;display:none';
+const separateMeshImage=document.createElement('img');
+separateMeshImage.alt='Malla separada de la foto base';
+separateMeshImage.style.cssText='position:absolute;object-fit:fill;background:transparent';
+separateMeshStage.append(separateMeshImage);stage.append(separateMeshStage);
+const acceptMeshLayer=document.createElement('button');
+acceptMeshLayer.type='button';acceptMeshLayer.textContent='Aceptar y fusionar malla';acceptMeshLayer.hidden=true;
+actions.append(acceptMeshLayer);
+acceptMeshLayer.onclick=()=>acceptSeparateMeshLayer();
+separateMeshImage.onload=syncSeparateMeshView;
+new ResizeObserver(syncSeparateMeshView).observe(stage);
+window.addEventListener('resize',syncSeparateMeshView);
+function clearSeparateMeshLayer(){
+ separateMeshLayer=undefined;
+ if(separateMeshUrl)URL.revokeObjectURL(separateMeshUrl);separateMeshUrl=undefined;
+ separateMeshImage.removeAttribute('src');separateMeshStage.style.display='none';acceptMeshLayer.hidden=true;
+}
+function setSeparateMeshLayer(layer){
+ clearSeparateMeshLayer();separateMeshLayer=layer;
+ separateMeshUrl=URL.createObjectURL(layer.preview || layer.overlay);separateMeshImage.src=separateMeshUrl;
+ acceptMeshLayer.hidden=false;syncWorkspaceView();
+}
+function syncSeparateMeshView(){
+ acceptMeshLayer.hidden=!separateMeshLayer;acceptMeshLayer.disabled=editorBusy;
+ if(separateMeshLayer?.dimensionsNotice)meshDimensions.textContent=separateMeshLayer.dimensionsNotice;
+ if(!separateMeshLayer || workspaceTab==='diagnostic'){separateMeshStage.style.display='none';return;}
+ const view=stage.querySelector('.stage-view.is-active');
+ const image=view?.tagName==='CANVAS'?view:view?.querySelector('img');
+ if(!image){separateMeshStage.style.display='none';return;}
+ const r=image.getBoundingClientRect(),parent=stage.getBoundingClientRect();
+ if(!r.width || !r.height){separateMeshStage.style.display='none';return;}
+ separateMeshStage.style.display='block';
+ for(const [name,value] of Object.entries({left:(r.left-parent.left-stage.clientLeft)+'px',top:(r.top-parent.top-stage.clientTop)+'px',width:r.width+'px',height:r.height+'px','max-width':'none','max-height':'none','margin':'0'}))separateMeshImage.style.setProperty(name,value,'important');
+}
+async function renderSeparateMesh(photo,layer){
+ let worker,url,timeout;
+ try{
+  url=URL.createObjectURL(new Blob([modelWorkerCode('restore-worker')],{type:'text/javascript'}));worker=new Worker(url,{type:'module'});
+  return await new Promise((resolve,reject)=>{
+   const watch=()=>{clearTimeout(timeout);timeout=setTimeout(()=>reject(Error('La fusión dejó de avanzar. Intentá de nuevo.')),120000);};
+   worker.onmessage=({data})=>{if(Number.isFinite(data.progress)){watch();return;}if(data.png)resolve(data);else reject(Error(data.error || 'No se pudo fusionar la malla.'));};
+   worker.onerror=()=>reject(Error('El navegador interrumpió la fusión.'));
+   watch();worker.postMessage({meshJob:{photo,overlay:layer.overlay,nativeSize:layer.nativeSize}});
+  });
+ }finally{clearTimeout(timeout);worker?.terminate();if(url)URL.revokeObjectURL(url);}
+}
+async function acceptSeparateMeshLayer(nextTool){
+ if(!separateMeshLayer || editorBusy || selectionHistoryController?.blocked())return;
+ rememberWorkspaceChange();busy(true);
+ try{
+  const output=await workspaceOutput();
+  setWorkingPhoto(output.photo,'Foto y malla fusionadas',true,false);
+  selectWorkspaceTool(nextTool || workspaceTab);
+  workspaceStatus.textContent='Foto y malla fusionadas.';
+ }catch(e){workspaceStatus.textContent=e.message || String(e);}
+ finally{busy(false);await saveLatestWork();syncWorkspaceView();}
+}
+meshSeparate.onchange=()=>{
+ if(!meshSeparate.checked && separateMeshLayer)acceptSeparateMeshLayer();
+ else saveLatestWork();
+};
+
 const fineControls = fine.closest('p');
 const portraitHelp = cutBirefnet.nextElementSibling;
 const diagnosticTitle = button.previousElementSibling.previousElementSibling;
@@ -4936,7 +5027,7 @@ function workspaceHasPendingResult(){
  if(backgroundColorEdit && ['color','cut'].includes(workspaceTab))return true;
  if(workspaceTab==='color')return !!colorBitmap && compareColor.checked && colorSliders.some(input=>Number(input.value)!==0);
  if(workspaceTab==='background')return !!composedResult && composedResult!==workingPhoto;
- if(workspaceTab==='mesh')return !!meshResult && meshResult!==workingPhoto;
+ if(workspaceTab==='mesh')return !separateMeshLayer && !!meshResult && meshResult!==workingPhoto;
  if(workspaceTab==='restore')return !!restoredBitmap;
  if(workspaceTab==='cut')return !!cutoutBlob && !savedCutoutActive;
  if(workspaceTab==='frame' && frameImage && !framing.hidden){
@@ -4952,12 +5043,12 @@ async function switchWorkspaceTool(key){
   rememberWorkspaceChange();
   if(workingPhoto && workspaceHasPendingResult()){
    busy(true);workspaceStatus.textContent='Aplicando y guardando el cambio…';
-   const output=await workspaceOutput();
+   const output=await workspaceOutput({mergeLayer:false});
    // The outgoing preview becomes the input for every following tool.
    const previousRestore=restoringDraft;restoringDraft=true;
    try{
     if(output.photo!==workingPhoto){
-     setWorkingPhoto(output.photo,'Foto editada',true);
+     setWorkingPhoto(output.photo,'Foto editada',true,!!separateMeshLayer);
      if(output.cutout)showCutout(output.cutout);
     }
     savedCutoutActive=!!output.cutoutActive;
@@ -5007,6 +5098,7 @@ function syncWorkspaceView() {
   exportWorkspace.disabled = editorBusy || !workingPhoto;
   resumeEdit.disabled = editorBusy;
   if (!workingPhoto && photoStatus.textContent) workspaceStatus.textContent = photoStatus.textContent;
+  syncSeparateMeshView();
 }
 const viewObserver = new MutationObserver(syncWorkspaceView);
 for (const node of [...workspaceViews,framing,restoreResult,restoreButton,photoStatus]) {
@@ -5074,7 +5166,7 @@ function latestWork() {
   const frameSources=[before,after,composite];
   return {
     version:2,selector:selectionHistoryController?.snapshot(),photo:workingPhoto,cutout:cutoutBlob,cutoutActive:savedCutoutActive,tab:workspaceTab,
-    previousCutout,composedResult,compositeBlob,meshResult,meshPreviewBlob,meshDimensions:meshDimensions.textContent,standaloneEdge,
+    previousCutout,composedResult,compositeBlob,meshResult,meshPreviewBlob,meshDimensions:meshDimensions.textContent,separateMeshLayer,keepMeshSeparate:meshSeparate.checked,standaloneEdge,
     frame:frameImage ? {source:frameSources.indexOf(frameImage),values:frameControls.map(control=>control.value),fill:frameFill?.image} : undefined,
     colors:colorSliders.map(slider=>slider.value),showColor:compareColor.checked,backgroundColorIsolated:!!backgroundColorEdit,
     restoration:restoreDraftData ? {...restoreDraftData,showImproved:compareRestoration.checked,strength:restoreStrength.value} : undefined,
@@ -5103,7 +5195,7 @@ function historyKey(draft,includeSelection=true) {
     frameChanged ? [frame.source,frame.values,historyBlobKey(frame.fill)] : null,
     draft.colors,
     restoration ? [historyBlobKey(restoration.data.png),restoration.strength,restoration.variant] : null,
-    draft.strokes,draft.eraseStrokes,draft.catalogBackground,draft.catalogMesh,historyBlobKey(draft.customMesh),draft.showColor,draft.marking,draft.eraseMode,includeSelection ? draft.selector?.id || 0 : 0
+    historyBlobKey(draft.separateMeshLayer?.overlay),draft.strokes,draft.eraseStrokes,draft.catalogBackground,draft.catalogMesh,historyBlobKey(draft.customMesh),draft.showColor,draft.marking,draft.eraseMode,includeSelection ? draft.selector?.id || 0 : 0
   ]);
 }
 function historySnapshot() {
@@ -5222,7 +5314,7 @@ async function recoverWork(draft) {
   restoringDraft=true;
   try {
     background.value='';
-    setWorkingPhoto(draft.photo,'Avance recuperado',true);
+    setWorkingPhoto(draft.photo,'Avance recuperado',true,false);
     busy(true);
     if (draft.cutout) showCutout(draft.cutout);
     savedCutoutActive=!!draft.cutoutActive;
@@ -5245,6 +5337,8 @@ async function recoverWork(draft) {
         }
       }
       if (draft.meshResult) showMesh(draft.meshResult,draft.meshPreviewBlob,draft.meshDimensions);
+      meshSeparate.checked=!!draft.keepMeshSeparate;
+      if(draft.separateMeshLayer)setSeparateMeshLayer(draft.separateMeshLayer);
       strokes=JSON.parse(JSON.stringify(draft.strokes || []));
       marking=!!draft.marking;
       refreshHairControls();
@@ -5311,7 +5405,7 @@ resumeEdit.onclick=async()=>{
   catch(error) { storageProblem(error); }
 };
 
-async function workspaceOutput() {
+async function workspaceBaseOutput() {
   if (backgroundColorEdit && (workspaceTab==='color' || workspaceTab==='cut')) {
     return {photo:await backgroundColorResult()};
   }
@@ -5338,6 +5432,14 @@ async function workspaceOutput() {
   if (workspaceTab === 'background' && composedResult) return {photo:composedResult};
   const cutoutActive = !!cutoutBlob && (savedCutoutActive || ['cut','background'].includes(workspaceTab));
   return {photo:workingPhoto,cutout:cutoutBlob,cutoutActive};
+}
+
+async function workspaceOutput({mergeLayer=true}={}){
+ const output=await workspaceBaseOutput();
+ if(!mergeLayer || !separateMeshLayer)return output;
+ const base=output.cutoutActive?output.cutout:output.photo;
+ const result=await renderSeparateMesh(base,separateMeshLayer);
+ return {photo:result.png};
 }
 
 exportWorkspace.onclick = async () => {

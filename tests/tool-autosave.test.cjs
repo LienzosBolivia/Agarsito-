@@ -5,7 +5,7 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
  const original=new Blob(['original']),edited=new Blob(['edited']),mesh=new Blob(['mesh']);
  let saves=0;
  const context=vm.createContext({console,workspaceTab:'color',editorBusy:false,restoringDraft:false,workingPhoto:original,
-  selectionHistoryController:{blocked:()=>false},backgroundColorEdit:undefined,colorBitmap:{},compareColor:{checked:true},colorSliders:[{value:'20'}],
+  separateMeshLayer:undefined,selectionHistoryController:{blocked:()=>false},backgroundColorEdit:undefined,colorBitmap:{},compareColor:{checked:true},colorSliders:[{value:'20'}],
   composedResult:undefined,meshResult:undefined,restoredBitmap:undefined,cutoutBlob:undefined,savedCutoutActive:false,frameImage:undefined,
   workspaceStatus:{},rememberWorkspaceChange(){},busy(value){context.editorBusy=value;},
   workspaceOutput:async()=>({photo:context.workspaceTab==='mesh'?mesh:edited}),
