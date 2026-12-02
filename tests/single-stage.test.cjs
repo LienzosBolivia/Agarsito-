@@ -10,7 +10,8 @@ const fs=require('node:fs');
    get(key){assert.equal(mode,'readonly');const request={result:structuredClone(records.get(key))};queueMicrotask(()=>transaction.oncomplete());return request;}
   };}};return transaction;
  }};
- const observers=[],workers=[],timers=[],outputs=[];let terminated=0,paintCount=0;
+ const retouchJobs=[];
+ const observers=[],workers=[],timers=[],outputs=[];let terminated=0,paintCount=0,sampleHasTransparency=false;
  class Node {
   constructor(tag='DIV'){this.tagName=tag;this.style={};this.children=[];this.width=1;this.height=1;this.disabled=false;}
   append(child){this.children.push(child);}
@@ -21,7 +22,7 @@ const fs=require('node:fs');
   getBoundingClientRect(){return {left:10,top:20,width:300,height:400};}
   getContext(){return {clearRect(){},drawImage(){},save(){},restore(){},beginPath(){},moveTo(){},lineTo(){},stroke(){},arc(){},fill(){paintCount++;},
    createImageData(w,h){return {data:new Uint8Array(w*h*4)};},putImageData(){},
-   getImageData(x,y,w,h){const data=new Uint8Array(w*h*4);for(let i=3;i<data.length;i+=4)data[i]=255;return {data};}};}
+   getImageData(x,y,w,h){const data=new Uint8Array(w*h*4);for(let i=3;i<data.length;i+=4)data[i]=255;if(sampleHasTransparency)data[3]=0;return {data};}};}
   async convertToBlob(){outputs.push([this.width,this.height]);return new Blob(['png']);}
   addEventListener(){}
  }
@@ -31,7 +32,7 @@ const fs=require('node:fs');
  const image=new Node('IMG');image.naturalWidth=3000;image.naturalHeight=4000;image.src='blob:active';
  const view=new Node('FIGURE');view.nodes={img:image};
  const stage=new Node();stage.nodes={'.stage-view.is-active':view};stage.clientLeft=stage.clientTop=0;
- class Worker {constructor(url){this.export=String(url).startsWith('blob:');if(!this.export)workers.push(this);}postMessage(data){if(data.cutoutJob){outputs.push([image.naturalWidth,image.naturalHeight]);queueMicrotask(()=>this.onmessage({data:{png:new Blob(['export'])}}));}else this.message=data;}terminate(){if(!this.export)terminated++;}}
+ class Worker {constructor(url){this.export=String(url).startsWith('blob:');if(!this.export)workers.push(this);}postMessage(data){if(data.retouchJob){retouchJobs.push(data.retouchJob);queueMicrotask(()=>this.onmessage({data:{png:new Blob(['retouch'])}}));}else if(data.cutoutJob){outputs.push([image.naturalWidth,image.naturalHeight]);queueMicrotask(()=>this.onmessage({data:{png:new Blob(['export'])}}));}else this.message=data;}terminate(){if(!this.export)terminated++;}}
  class Observer {constructor(callback){this.callback=callback;observers.push(this);}observe(){}}
  const context=vm.createContext({console,Blob,URL,Uint8Array,Math,Number,Worker,stage,fetch:async()=>({blob:async()=>new Blob(['photo'])}),modelWorkerCode:()=>'',
   openEditDatabase:db,editDatabase:Promise.resolve(db),restoringDraft:false,workspaceStatus:new Node(),undoWorkspace:new Node(),redoWorkspace:new Node(),queueMicrotask,saveLatestWork(){},latestWork(){return {photo:context.workingPhoto,colors:[],strokes:[],eraseStrokes:[]};},recoverWork(){throw Error('Una acción SAM no debe recargar la foto');},editorBusy:false,eraseMode:false,workspaceTab:'cut',cutoutBlob:undefined,workingPhoto:new Blob(['photo']),
@@ -116,7 +117,8 @@ const fs=require('node:fs');
  image.naturalWidth=3000;image.naturalHeight=4000;
  // Simulate a reload: a fresh module context reads the same persistent database.
  context.workspaceTab='frame';observers[0].callback();context.workspaceTab='cut';
- const freshContext=vm.createContext({...context});
+ image.decode=async()=>{};
+ const freshContext=vm.createContext({...context,before:image,busy(value){freshContext.editorBusy=value;},syncWorkspaceView(){},setWorkingPhoto(png){freshContext.workingPhoto=png;vm.runInContext('selectionHistoryController.clear()',freshContext);image.src='blob:retouched';}});
  vm.runInContext('let selectionHistoryController,pendingRecoveredSelection;'+historyCode,freshContext);
  vm.runInContext(fs.readFileSync('selection-mask.js','utf8').replaceAll('export function','function'),freshContext);
  vm.runInContext(code,freshContext);
@@ -142,6 +144,15 @@ const fs=require('node:fs');
  await panel.nodes['#object-load-coordinates'].onclick();
  assert.equal(vm.runInContext('!!mask',freshContext),true);
  assert.equal(workers.length,workersBeforeManual);
+ panel.nodes['#object-mode'].value='direct-erase';await panel.nodes['#object-mode'].onchange();
+ manualTarget.onpointerdown(event);await manualTarget.onpointerup();
+ assert.equal(retouchJobs.at(-1).mode,'erase');
+ panel.nodes['#object-mode'].value='blend';await panel.nodes['#object-mode'].onchange();
+ manualTarget.onpointerdown(event);manualTarget.onpointermove(event);await manualTarget.onpointerup();
+ assert.equal(retouchJobs.at(-1).mode,'blend');assert.equal(retouchJobs.at(-1).stroke.length,2);
+ assert.equal(freshContext.editorBusy,false);
+ sampleHasTransparency=true;panel.nodes['#object-mode'].value='visible';await panel.nodes['#object-mode'].onchange();
+ assert.equal(vm.runInContext('mask.alpha[0]',freshContext),0);assert.equal(vm.runInContext('mask.alpha[1]',freshContext),255);
  for(const t of timers.filter(t=>t.delay===60000))t.fn();
  console.log('OK: pincel y descarga; coordenadas persistentes tras descarga/cambio de foto/recarga, sin IA, escalado y validación de proporción.');
 })();

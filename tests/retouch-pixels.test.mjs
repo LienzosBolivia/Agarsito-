@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const {retouchPixels}=await import('data:text/javascript;base64,'+Buffer.from(readFileSync(new URL('../retouch-pixels.js',import.meta.url))).toString('base64'));
+const source=new Uint8ClampedArray([0,0,0,255, 100,80,60,255, 200,160,120,255]);
+const weights=new Float32Array([0,1,0]);
+const erased=retouchPixels(source,3,1,weights,'erase');
+assert.deepEqual([...erased],[0,0,0,255,100,80,60,0,200,160,120,255]);
+const seam=new Uint8ClampedArray([10,10,10,255,10,10,10,255,210,210,210,255]);
+const blend=retouchPixels(seam,3,1,weights,'blend',1);
+assert(blend[4]>10 && blend[4]<210);assert.equal(blend[7],255);assert.deepEqual([...blend.slice(0,4)],[10,10,10,255]);
+const transparent=new Uint8ClampedArray([0,0,0,0,150,100,80,255,0,0,0,0]);
+assert.deepEqual([...retouchPixels(transparent,3,1,weights,'blend',1)],[...transparent]);
+assert.deepEqual([...source],[0,0,0,255,100,80,60,255,200,160,120,255]);
+console.log('OK: borrado alfa, suavizado de unión, zonas intactas, alfa preservado y ausencia de halo por transparencia.');

@@ -4,7 +4,7 @@ panel.innerHTML=`<h2>Seleccionar objeto con IA</h2>
 <p>Tocá el objeto y SlimSAM detectará su contorno. Añadí toques para afinarlo. La foto se procesa en este navegador; el modelo se descarga al primer uso.</p>
 <button id="object-area">Delimitar con pincel</button>
 <button id="object-start">Cargar modelo IA</button>
-<label>Tipo de toque <select id="object-mode"><option value="1">Incluir</option><option value="0">Excluir</option><option value="paint" selected>Pincel · zona permitida</option><option value="erase">Pincel · borrar zona</option><option value="manual">Pincel de recorte manual · sin IA</option><option value="manual-erase">Borrar recorte manual · sin IA</option></select></label>
+<label>Tipo de toque <select id="object-mode"><option value="1">Incluir</option><option value="0">Excluir</option><option value="paint" selected>Pincel · zona permitida</option><option value="erase">Pincel · borrar zona</option><option value="manual">Pincel de recorte manual · sin IA</option><option value="manual-erase">Borrar recorte manual · sin IA</option><option value="visible">Seleccionar todo sin transparencia</option><option value="direct-erase">Borrador directo · transparente</option><option value="blend">Integrar unión · pincel suave</option></select></label>
 <p>Con el pincel de recorte manual, todo lo pintado se selecciona directamente, sin cargar la IA.</p>
 <label>Tamaño de pincel <input id="object-brush" type="range" min="1" max="30" value="8"> %</label>
 <button id="object-clear-area" disabled>Quitar límite de área</button>
@@ -31,7 +31,7 @@ overlay.append(canvas);stage.append(overlay);
 const ctx=canvas.getContext('2d');
 const area=new OffscreenCanvas(1,1),areaCtx=area.getContext('2d',{willReadFrequently:true});
 const manualCanvas=new OffscreenCanvas(1,1),manualCtx=manualCanvas.getContext('2d',{willReadFrequently:true});
-let worker,photo,image,imageKey,points=[],mask,link,busySelection=false,hasArea=false,drawing=false,lastBrush,pendingExclusion,requestVersion=0,loadingModel=false,modelReady=false,selectionState,selectionSequence=0,pendingSelectionBefore,inverted=false;
+let worker,photo,image,imageKey,points=[],mask,link,busySelection=false,hasArea=false,drawing=false,lastBrush,pendingExclusion,requestVersion=0,loadingModel=false,modelReady=false,selectionState,selectionSequence=0,pendingSelectionBefore,inverted=false,retouchPoints=[];
 function selectedMask(){
  if(!mask)return;
  const allowed=hasArea ? areaCtx.getImageData(0,0,area.width,area.height).data : undefined;
@@ -87,7 +87,9 @@ el('area').onclick=()=>{
  if(editorBusy||busySelection)return;
  try{prepareImage();el('mode').value='paint';el('status').textContent=loadingModel?'Pintá el área mientras la IA carga en segundo plano.':'Pintá el área. Podés cargar la IA cuando quieras.';}catch(e){fail(e);}
 };
-el('mode').onchange=()=>{
+el('mode').onchange=async()=>{
+ if(el('mode').value==='visible'){await selectVisiblePixels();return;}
+ if(['direct-erase','blend'].includes(el('mode').value) && !editorBusy)try{prepareImage();}catch(e){fail(e);}
  if(['paint','erase','manual','manual-erase'].includes(el('mode').value) && !image && !editorBusy)try{prepareImage();}catch(e){fail(e);}
 };
 el('start').onclick=async()=>{
@@ -136,6 +138,10 @@ function selectPoint(event){
 };
 function brushPoint(event){const r=canvas.getBoundingClientRect();return {x:Math.max(0,Math.min(canvas.width,(event.clientX-r.left)*canvas.width/r.width)),y:Math.max(0,Math.min(canvas.height,(event.clientY-r.top)*canvas.height/r.height))};}
 function paint(event){
+ if(['direct-erase','blend'].includes(el('mode').value)){
+  const r=canvas.getBoundingClientRect();retouchPoints.push({x:Math.max(0,Math.min(1,(event.clientX-r.left)/r.width)),y:Math.max(0,Math.min(1,(event.clientY-r.top)/r.height))});
+  const p=brushPoint(event);ctx.beginPath();ctx.arc(p.x,p.y,Number(el('brush').value)*Math.min(canvas.width,canvas.height)/200,0,Math.PI*2);ctx.strokeStyle=el('mode').value==='blend'?'#ffa62b':'#ff5555';ctx.stroke();return;
+ }
  const p=brushPoint(event),radius=Number(el('brush').value)*Math.min(canvas.width,canvas.height)/200;
  if(['manual','manual-erase'].includes(el('mode').value)){
   manualCtx.globalCompositeOperation=el('mode').value==='manual-erase'?'destination-out':'source-over';
@@ -155,6 +161,9 @@ function paint(event){
 canvas.onpointerdown=event=>{
  if(busySelection||editorBusy||!image||drawing)return;
  if(!sameSource()){el('status').textContent='La foto activa cambió. Pulsá Preparar foto activa.';return;}
+ if(['direct-erase','blend'].includes(el('mode').value)){
+  rememberWorkspaceChange();retouchPoints=[];event.preventDefault();canvas.setPointerCapture(event.pointerId);drawing=true;lock(false);paint(event);return;
+ }
  if(['paint','erase','manual','manual-erase'].includes(el('mode').value)){
   if(el('mode').value==='erase'&&!hasArea)return;
   beginSelectionAction();
@@ -172,7 +181,9 @@ canvas.onpointerdown=event=>{
 };
 canvas.onpointermove=event=>{if(drawing)paint(event);};
 async function finishBrush(){
- if(!drawing)return;drawing=false;lastBrush=undefined;manualCanvas.width=manualCanvas.height=1;commitSelectionAction();lock(true);
+ if(!drawing)return;
+ if(['direct-erase','blend'].includes(el('mode').value)){drawing=false;await applyRetouchStroke();return;}
+ drawing=false;lastBrush=undefined;manualCanvas.width=manualCanvas.height=1;commitSelectionAction();lock(true);
  try{await exportMask();el('status').textContent=['manual','manual-erase'].includes(el('mode').value)?'Recorte manual listo. Podés seguir pintando, guardar coordenadas o descargar el PNG.':loadingModel?'Área delimitada. La IA sigue cargando; podés seguir pintando.':modelReady?'Área delimitada. Elegí Incluir y tocá el objeto dentro de la zona azul.':'Área delimitada. Cargá el modelo IA cuando quieras.';}catch(e){fail(e);}finally{lock(false);}
 }
 canvas.onpointerup=finishBrush;canvas.onpointercancel=finishBrush;canvas.onlostpointercapture=finishBrush;
@@ -341,4 +352,37 @@ refreshHistoryButtons();
 if(pendingRecoveredSelection){
  const saved=pendingRecoveredSelection;pendingRecoveredSelection=undefined;
  selectionHistoryController.restore(saved).then(()=>{rememberWorkspaceChange();saveLatestWork();}).catch(fail);
+}
+
+async function selectVisiblePixels(){
+ if(editorBusy||busySelection||drawing)return;
+ try{
+  prepareImage();beginSelectionAction();
+  const sample=new OffscreenCanvas(canvas.width,canvas.height),sc=sample.getContext('2d',{willReadFrequently:true});
+  sc.drawImage(image,0,0,sample.width,sample.height);
+  const pixels=sc.getImageData(0,0,sample.width,sample.height).data,alpha=new Uint8Array(sample.width*sample.height);
+  for(let i=0;i<alpha.length;i++)alpha[i]=pixels[i*4+3]>0?255:0;
+  sample.width=sample.height=1;
+  inverted=false;el('invert').checked=false;hasArea=false;areaCtx.clearRect(0,0,area.width,area.height);points=[];
+  mask={width:canvas.width,height:canvas.height,alpha};commitSelectionAction();lock(true);draw();await exportMask();
+  el('status').textContent='Seleccionados todos los píxeles visibles. La transparencia queda fuera.';
+ }catch(e){fail(e);}finally{lock(false);}
+}
+async function applyRetouchStroke(){
+ if(!retouchPoints.length)return;
+ const tool=el('mode').value,stroke=retouchPoints.slice(),radius=Number(el('brush').value)/200;
+ let task,url;
+ lock(true);busy(true);
+ try{
+  const photo=image.tagName==='IMG' ? await (await fetch(image.currentSrc || image.src)).blob() : await new Promise(resolve=>image.toBlob(resolve,'image/png'));
+  url=URL.createObjectURL(new Blob([modelWorkerCode('restore-worker')],{type:'text/javascript'}));task=new Worker(url,{type:'module'});
+  const {png}=await new Promise((resolve,reject)=>{
+   task.onmessage=({data})=>data.png?resolve(data):reject(Error(data.error||'No se pudo aplicar el pincel.'));
+   task.onerror=()=>reject(Error('El navegador interrumpió el pincel.'));
+   task.postMessage({retouchJob:{photo,stroke,radius,mode:tool==='blend'?'blend':'erase'}});
+  });
+  setWorkingPhoto(png,tool==='blend'?'Imagen con unión integrada':'Imagen con borrado transparente',true);
+  await before.decode();prepareImage();
+  workspaceStatus.textContent=tool==='blend'?'Unión suavizada. Podés deshacer el trazo.':'Trazo borrado a transparente. Podés deshacerlo.';
+ }catch(e){fail(e);}finally{task?.terminate();if(url)URL.revokeObjectURL(url);retouchPoints=[];lock(false);busy(false);await saveLatestWork();syncWorkspaceView();}
 }
