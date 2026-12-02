@@ -17,5 +17,13 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
  assert(bands.every(b=>b.every(value=>value===128)),'La transparencia no se aplana');
  const same=await context.resizeToSavedResolution({photo:source,width:1092,height:1474});assert.equal(same.png,source);
  await assert.rejects(()=>context.resizeToSavedResolution({photo:source,width:0,height:1}));
+ draws.length=0;
+ const cropped=await context.resizeToSavedResolution({photo:{width:2000,height:2800},width:1760,height:2376,cropOnly:true});
+ assert.equal(cropped.png.width,1760);assert.equal(cropped.png.height,2376);
+ assert.deepEqual(draws[0].slice(1),[-120,-212],'Recorta desde el centro sin escalado');
+ assert(draws.every(draw=>draw.length===3),'Ningún trazo redimensiona la imagen');
+ draws.length=0;
+ await context.resizeToSavedResolution({photo:{width:1000,height:1400},width:1760,height:2376,cropOnly:true});
+ assert.deepEqual(draws[0].slice(1),[380,488],'Centra la imagen y amplía el lienzo sin escalar');
  console.log('OK: interpolación al tamaño exacto, transparencia, salida por franjas y reutilización sin cambio de dimensiones.');
 })();

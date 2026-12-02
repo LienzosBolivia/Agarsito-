@@ -1044,7 +1044,7 @@ async function applyRetouchStrokePixels({photo,stroke,radius,mode}){
  }finally{if(!finished)await encoder?.abort();image.close();}
 }
 
-async function resizeToSavedResolution({photo,width,height}){
+async function resizeToSavedResolution({photo,width,height,cropOnly=false}){
  if(!Number.isInteger(width) || !Number.isInteger(height) || width<1 || height<1 || width*height>64000000 || Math.max(width,height)>16384)throw Error('La resolución solicitada supera los límites del editor.');
  const image=await createImageBitmap(photo);let encoder,finished=false;
  try{
@@ -1052,13 +1052,15 @@ async function resizeToSavedResolution({photo,width,height}){
   encoder=createBandPng(width,height);
   const tileWidth=Math.min(2048,width),bandHeight=32;
   const canvas=new OffscreenCanvas(tileWidth,bandHeight),ctx=canvas.getContext('2d',{willReadFrequently:true});
-  ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';
+  ctx.imageSmoothingEnabled=!cropOnly;ctx.imageSmoothingQuality='high';
+  const offsetX=Math.floor((width-image.width)/2),offsetY=Math.floor((height-image.height)/2);
   for(let top=0;top<height;top+=bandHeight){
    const rows=Math.min(bandHeight,height-top),band=new Uint8Array(width*rows*4);
    for(let left=0;left<width;left+=tileWidth){
     const cols=Math.min(tileWidth,width-left);ctx.clearRect(0,0,tileWidth,bandHeight);
     // One global transform shared by every tile keeps interpolation continuous.
-    ctx.drawImage(image,-left,-top,width,height);
+    if(cropOnly)ctx.drawImage(image,offsetX-left,offsetY-top);
+    else ctx.drawImage(image,-left,-top,width,height);
     const pixels=ctx.getImageData(0,0,cols,rows).data;
     for(let y=0;y<rows;y++)band.set(pixels.subarray(y*cols*4,(y+1)*cols*4),(y*width+left)*4);
    }
@@ -5352,5 +5354,5 @@ exportWorkspace.onclick = async () => {
 selectWorkspaceTool('frame');
 </script>
 <script type="module" src="./object-selector.js?v=12"></script>
-<script type="module" src="./resolution-controls.js?v=1"></script>
+<script type="module" src="./resolution-controls.js?v=2"></script>
 </html>
