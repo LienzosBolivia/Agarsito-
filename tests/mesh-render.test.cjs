@@ -41,6 +41,9 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
  draws.length=0;
  await context.applyMeshAtOriginalSize({photo:{width:1000,height:1400},overlay:{width:2000,height:2800,kind:'large-layer'},nativeSize:true});
  assert.deepEqual(draws.find(draw=>draw[0].kind==='large-layer').slice(1),[0,0,1000,1400]);
+ draws.length=0;
+ await context.applyMeshAtOriginalSize({photo:{width:1000,height:1400},overlay:{width:1000,height:1400,kind:'adjusted-layer'},nativeSize:true,placement:{x:.1,y:.2,scale:.5}});
+ assert.deepEqual(draws.find(draw=>draw[0].kind==='adjusted-layer').slice(1),[100,280,500,700]);
  assert(!html.includes('id="mesh-x"'));assert(!html.includes('id="mesh-y"'));assert(!html.includes('id="mesh-scale"'));assert(!html.includes('draft.meshPosition'));
  surfaces.length=0;
  const large=await context.applyMeshAtOriginalSize({photo:{width:2500,height:3500,kind:'photo'},overlay:{width:4724,height:6495,kind:'catalog1'}});
