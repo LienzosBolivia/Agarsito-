@@ -110,7 +110,7 @@ main.agarsito-editor {width:min(1440px,100%);max-width:none;height:100dvh;margin
 <label for="frame-expand">Ampliar lienzo <output id="frame-expand-value">0 %</output></label>
 <input type="range" id="frame-expand" min="0" max="50" step="1" value="0">
 <button id="complete-frame" type="button" hidden>Completar fondo rápido</button>
-<p>Relleno rápido para fondos lisos: usa el tono predominante del borde e ignora colores aislados, como restos de cabello. Conserva la foto original.</p>
+<p>Relleno rápido: analiza el fondo por filas y columnas, sigue sus variaciones de luz y descarta colores ajenos al tono base. Conserva la foto original.</p>
 <p id="complete-frame-status" role="status"></p>
 <canvas id="frame-preview" aria-label="Vista previa del encuadre"></canvas>
 <p id="frame-status" role="status"></p>
@@ -2152,11 +2152,61 @@ async function extendFrame({photo,known}) {
     const background=samples.filter(rgb=>rgb.every((v,c)=>Math.abs((v>>4)-center[c])<=1));
     // Median only within the dominant cluster: stray hair never tints the fill.
     const color=[0,1,2].map(c=>background.map(rgb=>rgb[c]).sort((a,b)=>a-b)[Math.floor(background.length/2)]);
+    // Follow the lighting along each edge. The dominant tone is a filter, not a flat fill.
+    const matchesBackground=rgb=>{
+      const delta=rgb.map((v,c)=>v-color[c]);
+      return Math.max(...delta.map(Math.abs))<=Math.max(12,Math.min(40,(color[0]+color[1]+color[2])/15)) && Math.max(...delta)-Math.min(...delta)<=24;
+    };
+    const profile=(sx,sy,sw,sh,horizontal,reverse=false)=>{
+      const sample=new OffscreenCanvas(sw,sh).getContext('2d',{willReadFrequently:true});
+      sample.imageSmoothingEnabled=false;
+      sample.drawImage(bitmap,sx,sy,sw,sh,0,0,sw,sh);
+      const data=sample.getImageData(0,0,sw,sh).data;
+      const length=horizontal?sw:sh, across=horizontal?sh:sw;
+      const values=new Array(length).fill(null), anchors=[];
+      for(let pos=0;pos<length;pos++){
+        const colors=[];
+        for(let d=0;d<across;d++){
+          const cross=reverse?across-1-d:d;
+          const i=(horizontal?cross*sw+pos:pos*sw+cross)*4;
+          const rgb=[data[i],data[i+1],data[i+2]];
+          if(data[i+3]>=250 && matchesBackground(rgb)) colors.push(rgb);
+        }
+        // Require support through the strip, so one background-colored hair pixel is not an anchor.
+        if(colors.length<Math.ceil(across*0.6)) continue;
+        values[pos]=colors[0]; // Match the nearest accepted boundary pixel, not an inward average.
+        anchors.push(pos);
+      }
+      if(!anchors.length) return values.fill(color);
+      // Reconstruct sections occupied by hair from background on either side.
+      for(let pos=0;pos<anchors[0];pos++) values[pos]=values[anchors[0]];
+      for(let k=1;k<anchors.length;k++){
+        const left=anchors[k-1],right=anchors[k];
+        for(let pos=left+1;pos<right;pos++){
+          const t=(pos-left)/(right-left);
+          values[pos]=values[left].map((v,c)=>v+(values[right][c]-v)*t);
+        }
+      }
+      for(let pos=anchors.at(-1)+1;pos<length;pos++) values[pos]=values[anchors.at(-1)];
+      return values;
+    };
+    const top=profile(x,y,w,depth,true), bottom=profile(x,y+h-depth,w,depth,true,true);
+    const left=profile(x,y,depth,h,false), right=profile(x+w-depth,y,depth,h,false,true);
     const canvas=new OffscreenCanvas(width,height), ctx=canvas.getContext('2d');
-    ctx.fillStyle='rgb('+color.join(',')+')';
-    ctx.fillRect(0,0,width,height);
-    // Preserve the original rectangle, including any transparent pixels inside it.
-    ctx.clearRect(x,y,w,h);
+    // Write only the new margins in small strips; original pixels remain untouched.
+    for(const area of frameMargins(width,height,known)){
+      for(let row=0;row<area.h;row+=64){
+        const rows=Math.min(64,area.h-row), patch=ctx.createImageData(area.w,rows);
+        for(let j=0;j<rows;j++)for(let i=0;i<area.w;i++){
+          const px=area.x+i,py=area.y+row+j;
+          const source=py<y?top:py>=y+h?bottom:px<x?left:right;
+          const pos=py<y||py>=y+h?Math.max(0,Math.min(w-1,px-x)):Math.max(0,Math.min(h-1,py-y));
+          const at=(j*area.w+i)*4;
+          patch.data.set([...source[pos],255],at);
+        }
+        ctx.putImageData(patch,area.x,area.y+row);
+      }
+    }
     ctx.imageSmoothingEnabled=false;
     ctx.drawImage(bitmap,x,y,w,h,x,y,w,h);
     self.postMessage({progress:'Guardando el fondo completado…',stage:'cpu'});
