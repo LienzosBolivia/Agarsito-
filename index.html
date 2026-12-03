@@ -1044,16 +1044,16 @@ async function applyRetouchStrokePixels({photo,stroke,radius,mode}){
  }finally{if(!finished)await encoder?.abort();image.close();}
 }
 
-async function resizeToSavedResolution({photo,width,height,cropOnly=false}){
+async function resizeToSavedResolution({photo,width,height,cropOnly=false,sourceBox}){
  if(!Number.isInteger(width) || !Number.isInteger(height) || width<1 || height<1 || width*height>64000000 || Math.max(width,height)>16384)throw Error('La resolución solicitada supera los límites del editor.');
  const image=await createImageBitmap(photo);let encoder,finished=false;
  try{
-  if(image.width===width && image.height===height)return {png:photo,width,height};
+  if(!sourceBox && image.width===width && image.height===height)return {png:photo,width,height};
   encoder=createBandPng(width,height);
   const tileWidth=Math.min(2048,width),bandHeight=32;
   const canvas=new OffscreenCanvas(tileWidth,bandHeight),ctx=canvas.getContext('2d',{willReadFrequently:true});
   ctx.imageSmoothingEnabled=!cropOnly;ctx.imageSmoothingQuality='high';
-  const offsetX=Math.floor((width-image.width)/2),offsetY=Math.floor((height-image.height)/2);
+  const offsetX=sourceBox?-sourceBox.x:Math.floor((width-image.width)/2),offsetY=sourceBox?-sourceBox.y:Math.floor((height-image.height)/2);
   for(let top=0;top<height;top+=bandHeight){
    const rows=Math.min(bandHeight,height-top),band=new Uint8Array(width*rows*4);
    for(let left=0;left<width;left+=tileWidth){
@@ -3161,7 +3161,7 @@ function showFramePreview() {
   for (const slider of [frameX,frameY,frameZoom,frameExpand]) document.querySelector('#'+slider.id+'-value').textContent = slider.value+' %';
   frameStatus.textContent = 'Foto: '+frameImage.naturalWidth+' × '+frameImage.naturalHeight+' px · Encuadre: '+box.width+' × '+box.height+' px' + (frameFill ? ' · margen completado con IA' : hasMargin ? ' · margen transparente' : '') + '.';
 }
-async function openFraming(source, label) {
+async function openFraming(source, label, savedValues) {
   const request = ++frameRequest;
   clearFrameFill();
   frameImage = undefined;
@@ -3176,6 +3176,7 @@ async function openFraming(source, label) {
     frameX.value = frameY.value = '50';
     frameZoom.value = '100';
     frameExpand.value = '0';
+    if(savedValues)frameControls.forEach((control,i)=>{if(savedValues[i]!=null)control.value=savedValues[i];});
     document.querySelector('#frame-source').textContent = label;
     framing.hidden = false;
     showFramePreview();
@@ -4446,6 +4447,7 @@ function redrawColors(){
     + (adjusted && (colorPreview.width !== colorBitmap.width || colorPreview.height !== colorBitmap.height)
       ? ' · Vista previa ajustada: ' + colorPreview.width + ' × ' + colorPreview.height + ' px' : '') + '.';
   if (adjusted) paintColors(colorPreview);
+  if(frameImage && workspaceTab==='color')syncWorkspaceView();
 }
 for(const slider of colorSliders) slider.oninput=redrawColors;
 compareColor.onchange=redrawColors;
@@ -4976,7 +4978,12 @@ function syncSeparateMeshView(){
  separateMeshStage.style.display='block';
  const placement=activeMeshPlacement() || {x:0,y:0,scale:1};
  const anchor=separateMeshLayer.anchor || placement.anchor || {x:.5,y:.5};
- for(const [name,value] of Object.entries({left:(r.left-parent.left-stage.clientLeft+(placement.x+anchor.x*(1-placement.scale))*r.width)+'px',top:(r.top-parent.top-stage.clientTop+(placement.y+anchor.y*(1-placement.scale))*r.height)+'px',width:(r.width*placement.scale)+'px',height:(r.height*placement.scale)+'px','max-width':'none','max-height':'none','margin':'0'}))separateMeshImage.style.setProperty(name,value,'important');
+ const box=displayedFrameBox;
+ const sourceWidth=box?frameImage.naturalWidth:r.width,sourceHeight=box?frameImage.naturalHeight:r.height;
+ const sx=box?r.width/box.width:1,sy=box?r.height/box.height:1;
+ const originX=box?box.x:0,originY=box?box.y:0;
+ separateMeshStage.style.clipPath=box?'inset('+Math.max(0,r.top-parent.top-stage.clientTop)+'px '+Math.max(0,parent.width-(r.left-parent.left)-r.width)+'px '+Math.max(0,parent.height-(r.top-parent.top)-r.height)+'px '+Math.max(0,r.left-parent.left-stage.clientLeft)+'px)':'';
+ for(const [name,value] of Object.entries({left:(r.left-parent.left-stage.clientLeft+((placement.x+anchor.x*(1-placement.scale))*sourceWidth-originX)*sx)+'px',top:(r.top-parent.top-stage.clientTop+((placement.y+anchor.y*(1-placement.scale))*sourceHeight-originY)*sy)+'px',width:(sourceWidth*placement.scale*sx)+'px',height:(sourceHeight*placement.scale*sy)+'px','max-width':'none','max-height':'none','margin':'0'}))separateMeshImage.style.setProperty(name,value,'important');
 }
 async function renderSeparateMesh(photo,layer){
  let worker,url,timeout;
@@ -5015,7 +5022,10 @@ const oldPreviews = editor.querySelector('.previews');
 const cutoutView = after.closest('figure');
 const originalView = before.closest('figure');
 const compositeView = composite.closest('figure');
-const workspaceViews = [originalView,cutoutView,compositeView,meshView,framePreview,restorePreview,restoreBeforePreview,colorOriginal,colorPreview,backgroundColorPreview];
+const sharedFramePreview=document.createElement('canvas');
+sharedFramePreview.setAttribute('aria-label','Vista del encuadre conservado');
+let displayedFrameBox;
+const workspaceViews = [sharedFramePreview,originalView,cutoutView,compositeView,meshView,framePreview,restorePreview,restoreBeforePreview,colorOriginal,colorPreview,backgroundColorPreview];
 for (const view of workspaceViews) {
   view.classList.add('stage-view');
   stage.append(view);
@@ -5087,10 +5097,9 @@ function workspaceHasPendingResult(){
  if(workspaceTab==='mesh')return !separateMeshLayer && !!meshResult && meshResult!==workingPhoto;
  if(workspaceTab==='restore')return !!restoredBitmap;
  if(workspaceTab==='cut')return !!cutoutBlob && !savedCutoutActive;
- if(workspaceTab==='frame' && frameImage && !framing.hidden){
-  const values=frameControls.map(input=>input.value);
-  return !!frameFill || values.slice(2).join(',')!=='50,50,100,0' || values[0]!=='20,27' || values[1]!=='portrait';
- }
+ // Framing remains an editable view. Navigation saves its controls but must
+ // never bake the crop, reload the photo, and reset its sliders.
+ if(workspaceTab==='frame')return false;
  return false;
 }
 async function switchWorkspaceTool(key){
@@ -5100,7 +5109,8 @@ async function switchWorkspaceTool(key){
   rememberWorkspaceChange();
   if(workingPhoto && workspaceHasPendingResult()){
    busy(true);workspaceStatus.textContent='Aplicando y guardando el cambio…';
-   const output=await workspaceOutput({mergeLayer:false});
+   const keptFrame=frameImage && !framing.hidden?frameControls.map(control=>control.value):undefined;
+   const output=await workspaceOutput({mergeLayer:false,applyFrame:false});
    // The outgoing preview becomes the input for every following tool.
    const previousRestore=restoringDraft;restoringDraft=true;
    try{
@@ -5110,6 +5120,7 @@ async function switchWorkspaceTool(key){
     }
     savedCutoutActive=!!output.cutoutActive;
     if(output.photo===workingPhoto && savedCutoutActive)await refreshColorSource();
+    if(keptFrame && !frameImage){busy(true);await openFraming(savedCutoutActive?after:before,'Encuadre conservado',keptFrame);}
    }finally{restoringDraft=previousRestore;}
    selectWorkspaceTool(key);
    // Applying the preview is the same action, not an extra undo step.
@@ -5141,7 +5152,7 @@ function selectWorkspaceTool(key) {
 
 function syncWorkspaceView() {
   const base = savedCutoutActive && cutoutBlob ? cutoutView : originalView;
-  const view = {
+  let view = {
     frame:!framing.hidden && frameImage ? framePreview : base,
     cut:backgroundColorEdit ? backgroundColorPreview : cutoutBlob ? cutoutView : base,
     background:!compositeView.hidden ? compositeView : cutoutBlob ? cutoutView : base,
@@ -5150,6 +5161,23 @@ function syncWorkspaceView() {
     mesh:!meshView.hidden ? meshView : !compositeView.hidden && composedResult ? compositeView : cutoutBlob ? cutoutView : base,
     diagnostic:base
   }[workspaceTab];
+  displayedFrameBox=undefined;
+  if(frameImage && !framing.hidden){
+    const box=currentFrame();
+    if(workspaceTab==='frame')displayedFrameBox=box;
+    else if(['mesh','color'].includes(workspaceTab)){
+      const source=view?.tagName==='CANVAS'?view:view?.querySelector('img');
+      const ready=source && (source.naturalWidth || source.width)>0;
+      if(ready){
+        const scale=Math.min(1,1200/Math.max(box.width,box.height));
+        sharedFramePreview.width=Math.max(1,Math.round(box.width*scale));sharedFramePreview.height=Math.max(1,Math.round(box.height*scale));
+        const ctx=sharedFramePreview.getContext('2d'),sx=sharedFramePreview.width/box.width,sy=sharedFramePreview.height/box.height;
+        ctx.imageSmoothingQuality='high';
+        ctx.drawImage(source,-box.x*sx,-box.y*sy,frameImage.naturalWidth*sx,frameImage.naturalHeight*sy);
+        view=sharedFramePreview;displayedFrameBox=box;
+      }
+    }
+  }
   for (const item of workspaceViews) item.classList.toggle('is-active',item === view);
   emptyStage.hidden = !!workingPhoto;
   exportWorkspace.disabled = editorBusy || !workingPhoto;
@@ -5408,9 +5436,8 @@ async function recoverWork(draft) {
       if (draft.frame) {
         const source=[before,after,composite][draft.frame.source];
         if (source?.getAttribute('src')) {
-          await openFraming(source,'Encuadre recuperado');
+          await openFraming(source,'Encuadre recuperado',draft.frame.values);
           if (frameImage) {
-            frameControls.forEach((control,i)=>{if (draft.frame.values[i]!=null) control.value=draft.frame.values[i];});
             showFramePreview();
             if (draft.frame.fill) {
               frameFill={image:draft.frame.fill,bitmap:await createImageBitmap(draft.frame.fill)};
@@ -5468,15 +5495,6 @@ async function workspaceBaseOutput() {
   if (backgroundColorEdit && (workspaceTab==='color' || workspaceTab==='cut')) {
     return {photo:await backgroundColorResult()};
   }
-  if (workspaceTab === 'frame' && frameImage && !framing.hidden) {
-    if (frameFill) return {photo:frameFill.image};
-    const box = currentFrame();
-    const displayed = await framedPng(frameImage,box);
-    if (frameImage === after && cutoutBlob && before.naturalWidth === after.naturalWidth && before.naturalHeight === after.naturalHeight) {
-      return {photo:await framedPng(before,box),cutout:displayed,cutoutActive:true};
-    }
-    return {photo:displayed};
-  }
   if (workspaceTab === 'color' && colorBitmap && colorEnabled()) {
     const canvas = new OffscreenCanvas(colorBitmap.width,colorBitmap.height);
     paintColors(canvas);
@@ -5493,12 +5511,26 @@ async function workspaceBaseOutput() {
   return {photo:workingPhoto,cutout:cutoutBlob,cutoutActive};
 }
 
-async function workspaceOutput({mergeLayer=true}={}){
+async function workspaceOutput({mergeLayer=true,applyFrame=mergeLayer}={}){
  const output=await workspaceBaseOutput();
- if(!mergeLayer || !separateMeshLayer)return output;
- const base=output.cutoutActive?output.cutout:output.photo;
- const result=await renderSeparateMesh(base,separateMeshLayer);
- return {photo:result.png};
+ let photo=output.cutoutActive?output.cutout:output.photo;
+ if(mergeLayer && separateMeshLayer)photo=(await renderSeparateMesh(photo,separateMeshLayer)).png;
+ if(applyFrame && frameImage && !framing.hidden){
+  if(frameFill && !separateMeshLayer)return {photo:frameFill.image};
+  photo=await exportFramePixels(photo,currentFrame());
+ }else if(!mergeLayer || !separateMeshLayer)return output;
+ return {photo};
+}
+async function exportFramePixels(photo,box){
+ let worker,url;
+ try{
+  url=URL.createObjectURL(new Blob([modelWorkerCode('restore-worker')],{type:'text/javascript'}));worker=new Worker(url,{type:'module'});
+  const result=await new Promise((resolve,reject)=>{
+   worker.onmessage=({data})=>data.png?resolve(data):reject(Error(data.error || 'No se pudo exportar el encuadre.'));
+   worker.onerror=()=>reject(Error('El navegador interrumpió la exportación.'));
+   worker.postMessage({resizeJob:{photo,width:box.width,height:box.height,cropOnly:true,sourceBox:box}});
+  });return result.png;
+ }finally{worker?.terminate();if(url)URL.revokeObjectURL(url);}
 }
 
 exportWorkspace.onclick = async () => {

@@ -21,5 +21,12 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
  // Errors keep the outgoing tool and edited photo intact for retry.
  context.colorBitmap={};context.colorSliders=[{value:'10'}];context.workspaceOutput=async()=>{throw Error('fallo de conversión');};
  await context.switchWorkspaceTool('background');assert.equal(context.workspaceTab,'color');assert.equal(context.workingPhoto,mesh);assert.equal(context.editorBusy,false);
+ // Navigation out of a changed frame must never bake a new photo or reset sliders.
+ context.workspaceTab='frame';context.frameImage={};context.framing={hidden:false};
+ const before= context.workingPhoto;const controlValues=['20,27','portrait','67','50','110','0'];
+ context.frameControls=controlValues.map(value=>({value}));context.frameFill=undefined;
+ context.workspaceOutput=()=>{throw Error('Cambiar de herramienta no debe aplicar el encuadre');};
+ await context.switchWorkspaceTool('mesh');assert.equal(context.workingPhoto,before);assert.equal(context.frameControls[2].value,'67');assert.equal(context.frameControls[4].value,'110');
+ await context.switchWorkspaceTool('frame');assert.equal(context.workingPhoto,before);
  console.log('OK: color y malla pasan a la foto activa al cambiar de herramienta; guardado esperado y fallo sin pérdida.');
 })();

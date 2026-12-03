@@ -21,7 +21,7 @@ elements['mesh-shift-x'].value='0.01';elements['mesh-shift-x'].oninput();
 assert.equal(context.activeMeshPlacement().scale,.6);assert.equal(context.activeMeshPlacement().y,-.08);
 assert.equal(context.activeMeshPlacement().x,.0001);
 // A delayed resize/load callback must render the current controls, not a stale descriptor.
-const styles={};context.acceptMeshLayer={};context.editorBusy=false;context.workspaceTab='mesh';context.meshDimensions={};
+const styles={};context.acceptMeshLayer={};context.editorBusy=false;context.workspaceTab='mesh';context.meshDimensions={};context.displayedFrameBox=undefined;
 context.separateMeshStage={style:{}};context.separateMeshImage={style:{setProperty:(name,value)=>styles[name]=value}};
 const image={getBoundingClientRect:()=>({left:10,top:20,width:1000,height:1400})};
 context.stage={clientLeft:0,clientTop:0,getBoundingClientRect:()=>({left:10,top:20}),querySelector:()=>({querySelector:()=>image})};
@@ -33,3 +33,8 @@ assert(Math.abs(parseFloat(styles.left)-320.1)<1e-8);
 elements['mesh-adjust'].checked=false;elements['mesh-adjust'].onchange();assert.equal(styles.width,'1000px');
 elements['mesh-adjust'].checked=true;elements['mesh-adjust'].onchange();assert.equal(styles.width,'600px');
 console.log('OK: no hay saltos por rangos antiguos, otra barra ni refrescos tardíos; comparación reversible estable.');
+
+// Framing crops both base and overlay using the same original coordinate space.
+context.frameImage={naturalWidth:1000,naturalHeight:1400};context.displayedFrameBox={x:100,y:200,width:500,height:700};
+context.syncSeparateMeshView();assert.equal(styles.width,'1200px');assert.equal(styles.height,'1680px');
+console.log('OK: encuadre compartido conserva las coordenadas originales de la malla.');

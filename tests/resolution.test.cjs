@@ -25,5 +25,8 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
  draws.length=0;
  await context.resizeToSavedResolution({photo:{width:1000,height:1400},width:1760,height:2376,cropOnly:true});
  assert.deepEqual(draws[0].slice(1),[380,488],'Centra la imagen y amplía el lienzo sin escalar');
+ draws.length=0;
+ await context.resizeToSavedResolution({photo:{width:800,height:1080},width:727,height:982,cropOnly:true,sourceBox:{x:61,y:49,width:727,height:982}});
+ assert.deepEqual(draws[0].slice(1),[-61,-49],'La exportación usa el mismo encuadre que la vista previa');
  console.log('OK: interpolación al tamaño exacto, transparencia, salida por franjas y reutilización sin cambio de dimensiones.');
 })();
