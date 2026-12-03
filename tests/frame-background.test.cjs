@@ -2,11 +2,12 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
 (async()=>{
 for(const file of ['index.html','docs/index.html']){
  const html=fs.readFileSync(file,'utf8');
- const code='async function extendFrame('+html.split('async function extendFrame(')[1].split('async function regenerateEdge(')[0];
+ const margins='function frameMargins('+html.split('function frameMargins(')[1].split('function extendThinMargin(')[0];
+ const code=margins+'async function extendFrame('+html.split('async function extendFrame(')[1].split('async function regenerateEdge(')[0];
  let closed=0;
  class Canvas{
   constructor(width,height){this.width=width;this.height=height;this.data=new Uint8ClampedArray(width*height*4);}
-  getContext(){const canvas=this;return {imageSmoothingEnabled:true,fillStyle:'',fillRect(x,y,w,h){const rgb=this.fillStyle.match(/\d+/g).map(Number);for(let row=y;row<y+h;row++)for(let col=x;col<x+w;col++)canvas.data.set([...rgb,255],(row*canvas.width+col)*4);},clearRect(x,y,w,h){for(let row=y;row<y+h;row++)for(let col=x;col<x+w;col++)canvas.data.fill(0,(row*canvas.width+col)*4,(row*canvas.width+col)*4+4);},getImageData(){return {data:canvas.data};},drawImage(src,sx,sy,sw,sh,dx,dy,dw,dh){
+  getContext(){const canvas=this;return {imageSmoothingEnabled:true,createImageData(w,h){return {width:w,height:h,data:new Uint8ClampedArray(w*h*4)};},putImageData(patch,x,y){for(let j=0;j<patch.height;j++)for(let i=0;i<patch.width;i++){const at=(j*patch.width+i)*4;canvas.data.set(patch.data.slice(at,at+4),((y+j)*canvas.width+x+i)*4);}},fillStyle:'',fillRect(x,y,w,h){const rgb=this.fillStyle.match(/\d+/g).map(Number);for(let row=y;row<y+h;row++)for(let col=x;col<x+w;col++)canvas.data.set([...rgb,255],(row*canvas.width+col)*4);},clearRect(x,y,w,h){for(let row=y;row<y+h;row++)for(let col=x;col<x+w;col++)canvas.data.fill(0,(row*canvas.width+col)*4,(row*canvas.width+col)*4+4);},getImageData(){return {data:canvas.data};},drawImage(src,sx,sy,sw,sh,dx,dy,dw,dh){
    assert.equal(this.imageSmoothingEnabled,false);
    for(let row=0;row<dh;row++)for(let col=0;col<dw;col++){
     const from=((sy+Math.floor(row*sh/dh))*src.width+sx+Math.floor(col*sw/dw))*4;
@@ -35,8 +36,26 @@ for(const file of ['index.html','docs/index.html']){
    assert.deepEqual(Array.from(output.data.slice(at,at+4)),expected);
   }
  }
+ const photo=new Canvas(40,40);
+ for(let y=5;y<35;y++)for(let x=5;x<35;x++)photo.data.set([180+x,165+y,150,255],(y*40+x)*4);
+ // Obscure the entire sampling depth at the top and left.
+ for(let y=5;y<13;y++)for(let x=18;x<22;x++)photo.data.set([10,12,9,255],(y*40+x)*4);
+ for(let y=18;y<22;y++)for(let x=5;x<13;x++)photo.data.set([10,12,9,255],(y*40+x)*4);
+ const output=await context.extendFrame({photo,known});
+ const pixel=(x,y)=>Array.from(output.data.slice((y*40+x)*4,(y*40+x)*4+4));
+ // Track horizontal/vertical lighting rather than a single global tone.
+ assert.notDeepEqual(pixel(6,0),pixel(33,0));
+ assert.notDeepEqual(pixel(0,6),pixel(0,33));
+ assert.ok(pixel(20,0)[0]>180); assert.ok(pixel(0,20)[0]>180);
+ // Original dark hair remains exact.
+ assert.deepEqual(pixel(20,5),[10,12,9,255]);
+ // No step where an unobstructed background meets the top margin (small strip median tolerance).
+ assert.deepEqual(pixel(10,4),pixel(10,5));
+ assert.deepEqual(pixel(4,10),pixel(5,10));
+ assert.deepEqual(pixel(35,10),pixel(34,10));
+ assert.deepEqual(pixel(10,35),pixel(10,34));
  await assert.rejects(context.extendFrame({photo:new Canvas(9,8),known:{x:-1,y:0,width:3,height:3}}));
- assert.equal(closed,5);
+ assert.equal(closed,6);
  console.log(file+': dominant tone, stray hair/skin rejection, dark background, bin boundaries, original transparency and bounds OK');
 }
 })();
