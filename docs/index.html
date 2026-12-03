@@ -110,7 +110,7 @@ main.agarsito-editor {width:min(1440px,100%);max-width:none;height:100dvh;margin
 <label for="frame-expand">Ampliar lienzo <output id="frame-expand-value">0 %</output></label>
 <input type="range" id="frame-expand" min="0" max="50" step="1" value="0">
 <button id="complete-frame" type="button" hidden>Completar fondo rápido</button>
-<p>Relleno rápido para fondos lisos o de estudio; prolonga los colores de las esquinas. Conserva la foto original.</p>
+<p>Relleno rápido: prolonga los píxeles del borde sin cambiar su tono. Para fondos lisos o de estudio; si una persona u objeto toca el borde, también se prolongará. Conserva la foto original.</p>
 <p id="complete-frame-status" role="status"></p>
 <canvas id="frame-preview" aria-label="Vista previa del encuadre"></canvas>
 <p id="frame-status" role="status"></p>
@@ -1971,41 +1971,23 @@ async function extendFrame({photo,known}) {
     if(!known || known.width<=0 || known.height<=0 || known.x<0 || known.y<0 ||
       known.x+known.width>width || known.y+known.height>height) throw Error('El encuadre debe incluir parte de la foto.');
     self.postMessage({progress:'Completando el fondo sin descargar modelos…',stage:'cpu'});
-    // Small corner samples describe studio backgrounds without reflecting the person.
     const {x,y,width:w,height:h}=known;
-    const size=Math.max(1,Math.min(16,Math.floor(Math.min(w,h)*0.025)));
-    const sample=new OffscreenCanvas(size,size).getContext('2d',{willReadFrequently:true});
-    const colorAt=(sx,sy)=>{
-      sample.clearRect(0,0,size,size);
-      sample.drawImage(bitmap,sx,sy,size,size,0,0,size,size);
-      const pixels=sample.getImageData(0,0,size,size).data;
-      const channels=[[],[],[]];
-      for(let i=0;i<pixels.length;i+=4) if(pixels[i+3]>240){
-        for(let c=0;c<3;c++) channels[c].push(pixels[i+c]);
-      }
-      if(!channels[0].length) throw Error('Las esquinas deben tener fondo visible. Colocá primero un fondo de color.');
-      return channels.map(values=>values.sort((a,b)=>a-b)[Math.floor(values.length/2)]);
-    };
-    const corners=[colorAt(x,y),colorAt(x+w-size,y),colorAt(x,y+h-size),colorAt(x+w-size,y+h-size)];
-    // Render a tiny color field, then let Canvas scale it in native code.
-    const field=new OffscreenCanvas(64,64), fctx=field.getContext('2d');
-    const pixels=fctx.createImageData(64,64);
-    for(let row=0;row<64;row++) for(let col=0;col<64;col++){
-      const tx=Math.max(0,Math.min(1,(col*width/63-x)/Math.max(1,w-1)));
-      const ty=Math.max(0,Math.min(1,(row*height/63-y)/Math.max(1,h-1)));
-      const i=(row*64+col)*4;
-      for(let c=0;c<3;c++) pixels.data[i+c]=
-        (corners[0][c]*(1-tx)+corners[1][c]*tx)*(1-ty)+
-        (corners[2][c]*(1-tx)+corners[3][c]*tx)*ty;
-      pixels.data[i+3]=255;
-    }
-    fctx.putImageData(pixels,0,0);
     const canvas=new OffscreenCanvas(width,height), ctx=canvas.getContext('2d');
-    ctx.imageSmoothingEnabled=true;
-    ctx.imageSmoothingQuality='high';
-    ctx.drawImage(field,0,0,width,height);
-    // Clear the original rectangle before copying, preserving even its transparency.
-    ctx.clearRect(x,y,w,h);
+    // Copy actual boundary pixels. No estimated colors, gradients or smoothing.
+    ctx.imageSmoothingEnabled=false;
+    const right=width-x-w, bottom=height-y-h;
+    const copy=(sx,sy,sw,sh,dx,dy,dw,dh)=>{
+      if(dw>0 && dh>0) ctx.drawImage(bitmap,sx,sy,sw,sh,dx,dy,dw,dh);
+    };
+    copy(x,y,1,h,0,y,x,h);
+    copy(x+w-1,y,1,h,x+w,y,right,h);
+    copy(x,y,w,1,x,0,w,y);
+    copy(x,y+h-1,w,1,x,y+h,w,bottom);
+    copy(x,y,1,1,0,0,x,y);
+    copy(x+w-1,y,1,1,x+w,0,right,y);
+    copy(x,y+h-1,1,1,0,y+h,x,bottom);
+    copy(x+w-1,y+h-1,1,1,x+w,y+h,right,bottom);
+    // The original rectangle is never painted over by the background fill.
     ctx.drawImage(bitmap,x,y,w,h,x,y,w,h);
     self.postMessage({progress:'Guardando el fondo completado…',stage:'cpu'});
     return await canvas.convertToBlob({type:'image/png'});
