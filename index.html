@@ -2188,10 +2188,63 @@ async function extendFrame({photo,known}) {
         }
       }
       for(let pos=anchors.at(-1)+1;pos<length;pos++) values[pos]=values[anchors.at(-1)];
-      return values;
+      // Fit a smooth lighting curve instead of extending individual scanlines.
+      // Iteratively reject residual outliers, including hair close to the background tone.
+      let active=values.map(()=>true), coefficients;
+      const basis=pos=>{const t=length>1?2*pos/(length-1)-1:0;return [1,t,t*t];};
+      const median=list=>list.sort((a,b)=>a-b)[Math.floor(list.length/2)];
+      for(let pass=0;pass<5;pass++){
+        const matrix=Array.from({length:3},()=>[0,0,0]);
+        const rhs=Array.from({length:3},()=>[0,0,0]);
+        for(let pos=0;pos<length;pos++){
+          if(!active[pos]) continue;
+          const v=basis(pos);
+          for(let i=0;i<3;i++)for(let j=0;j<3;j++){
+            matrix[i][j]+=v[i]*v[j];rhs[i][j]+=v[i]*values[pos][j];
+          }
+        }
+        for(let i=0;i<3;i++)matrix[i][i]+=1e-9;
+        const system=matrix.map((row,i)=>[...row,...rhs[i]]);
+        for(let i=0;i<3;i++){
+          let pivot=i;
+          for(let j=i+1;j<3;j++)if(Math.abs(system[j][i])>Math.abs(system[pivot][i]))pivot=j;
+          [system[i],system[pivot]]=[system[pivot],system[i]];
+          const divisor=system[i][i];
+          for(let j=i;j<6;j++)system[i][j]/=divisor;
+          for(let k=0;k<3;k++)if(k!==i){
+            const factor=system[k][i];
+            for(let j=i;j<6;j++)system[k][j]-=factor*system[i][j];
+          }
+        }
+        coefficients=system.map(row=>row.slice(3));
+        const predict=pos=>[0,1,2].map(c=>basis(pos).reduce((sum,v,i)=>sum+v*coefficients[i][c],0));
+        const errors=values.map((rgb,pos)=>Math.max(...rgb.map((v,c)=>Math.abs(v-predict(pos)[c]))));
+        const middle=median([...errors]);
+        const deviation=median(errors.map(e=>Math.abs(e-middle)));
+        const cutoff=Math.max(2,middle+3*deviation);
+        const next=errors.map(e=>e<=cutoff);
+        if(next.filter(Boolean).length<Math.min(3,length)) break;
+        active=next;
+      }
+      return values.map((_,pos)=>[0,1,2].map(c=>Math.max(0,Math.min(255,
+        basis(pos).reduce((sum,v,i)=>sum+v*coefficients[i][c],0)))));
     };
     const top=profile(x,y,w,depth,true), bottom=profile(x,y+h-depth,w,depth,true,true);
     const left=profile(x,y,depth,h,false), right=profile(x+w-depth,y,depth,h,false,true);
+    // Give adjacent margins the same corner value to avoid divisions between patches.
+    const join=(a,ai,b,bi)=>{
+      const target=a[ai].map((v,c)=>(v+b[bi][c])/2);
+      for(const [line,index] of [[a,ai],[b,bi]]){
+        const delta=target.map((v,c)=>v-line[index][c]);
+        const reach=Math.max(1,Math.min(64,Math.floor(line.length/2)));
+        for(let d=0;d<reach;d++){
+          const pos=index===0?d:index-d, weight=(1+Math.cos(Math.PI*d/reach))/2;
+          line[pos]=line[pos].map((v,c)=>v+delta[c]*weight);
+        }
+      }
+    };
+    join(top,0,left,0);join(top,w-1,right,0);
+    join(bottom,0,left,h-1);join(bottom,w-1,right,h-1);
     const canvas=new OffscreenCanvas(width,height), ctx=canvas.getContext('2d');
     // Write only the new margins in small strips; original pixels remain untouched.
     for(const area of frameMargins(width,height,known)){
