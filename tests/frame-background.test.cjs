@@ -50,12 +50,24 @@ for(const file of ['index.html','docs/index.html']){
  // Original dark hair remains exact.
  assert.deepEqual(pixel(20,5),[10,12,9,255]);
  // No step where an unobstructed background meets the top margin (small strip median tolerance).
- assert.deepEqual(pixel(10,4),pixel(10,5));
- assert.deepEqual(pixel(4,10),pixel(5,10));
- assert.deepEqual(pixel(35,10),pixel(34,10));
- assert.deepEqual(pixel(10,35),pixel(10,34));
+ assert.ok(pixel(10,4).every((v,c)=>Math.abs(v-pixel(10,5)[c])<=2));
+ assert.ok(pixel(4,10).every((v,c)=>Math.abs(v-pixel(5,10)[c])<=2));
+ assert.ok(pixel(35,10).every((v,c)=>Math.abs(v-pixel(34,10)[c])<=2));
+ assert.ok(pixel(10,35).every((v,c)=>Math.abs(v-pixel(10,34)[c])<=2));
+ // A near-background hair stripe used to pass the base-color filter and be extended forever.
+ const streak=new Canvas(120,100), region={x:10,y:10,width:100,height:80};
+ for(let y=10;y<90;y++)for(let x=10;x<110;x++)streak.data.set([200,180,160,255],(y*120+x)*4);
+ for(let y=10;y<18;y++)for(let x=55;x<58;x++)streak.data.set([186,166,146,255],(y*120+x)*4);
+ const clean=await context.extendFrame({photo:streak,known:region});
+ for(let x=10;x<110;x++){
+  const at=x*4;
+  assert.ok([200,180,160].every((v,c)=>Math.abs(clean.data[at+c]-v)<=1));
+ }
+ // No jumps between generated top and lateral areas at the corners.
+ for(const x of [0,119])for(const c of [0,1,2])
+  assert.ok(Math.abs(clean.data[(9*120+x)*4+c]-clean.data[(10*120+x)*4+c])<=1);
  await assert.rejects(context.extendFrame({photo:new Canvas(9,8),known:{x:-1,y:0,width:3,height:3}}));
- assert.equal(closed,6);
+ assert.equal(closed,7);
  console.log(file+': dominant tone, stray hair/skin rejection, dark background, bin boundaries, original transparency and bounds OK');
 }
 })();
