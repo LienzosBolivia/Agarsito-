@@ -110,7 +110,7 @@ main.agarsito-editor {width:min(1440px,100%);max-width:none;height:100dvh;margin
 <label for="frame-expand">Ampliar lienzo <output id="frame-expand-value">0 %</output></label>
 <input type="range" id="frame-expand" min="0" max="50" step="1" value="0">
 <button id="complete-frame" type="button" hidden>Completar fondo rápido</button>
-<p>Relleno rápido: prolonga los píxeles del borde sin cambiar su tono. Para fondos lisos o de estudio; si una persona u objeto toca el borde, también se prolongará. Conserva la foto original.</p>
+<p>Relleno rápido para fondos lisos: usa el tono predominante del borde e ignora colores aislados, como restos de cabello. Conserva la foto original.</p>
 <p id="complete-frame-status" role="status"></p>
 <canvas id="frame-preview" aria-label="Vista previa del encuadre"></canvas>
 <p id="frame-status" role="status"></p>
@@ -2117,22 +2117,47 @@ async function extendFrame({photo,known}) {
       known.x+known.width>width || known.y+known.height>height) throw Error('El encuadre debe incluir parte de la foto.');
     self.postMessage({progress:'Completando el fondo sin descargar modelos…',stage:'cpu'});
     const {x,y,width:w,height:h}=known;
+    // Sample a narrow perimeter, not the portrait interior. Ignore transparency.
+    const samples=[], bins=new Uint32Array(4096);
+    const depth=Math.min(8,w,h);
+    for(const [sx,sy,sw,sh] of [[x,y,w,depth],[x,y+h-depth,w,depth],
+      [x,y,depth,h],[x+w-depth,y,depth,h]]){
+      const sample=new OffscreenCanvas(sw,sh).getContext('2d',{willReadFrequently:true});
+      sample.imageSmoothingEnabled=false;
+      sample.drawImage(bitmap,sx,sy,sw,sh,0,0,sw,sh);
+      const data=sample.getImageData(0,0,sw,sh).data;
+      const step=Math.max(1,Math.ceil(sw*sh/8192));
+      for(let i=0;i<sw*sh;i+=step){
+        const at=i*4;
+        if(data[at+3]<250) continue;
+        const rgb=[data[at],data[at+1],data[at+2]];
+        samples.push(rgb);
+        bins[(rgb[0]>>4)*256+(rgb[1]>>4)*16+(rgb[2]>>4)]++;
+      }
+    }
+    if(!samples.length) throw Error('El borde no tiene fondo opaco. Colocá primero un fondo de color.');
+    // Count neighboring bins together so compression noise cannot split the background vote.
+    let best=-1, winner=0;
+    for(let key=0;key<4096;key++){
+      if(!bins[key]) continue;
+      const r=key>>8,g=(key>>4)&15,b=key&15;
+      let count=0;
+      for(let dr=-1;dr<=1;dr++)for(let dg=-1;dg<=1;dg++)for(let db=-1;db<=1;db++){
+        if(r+dr<0||r+dr>15||g+dg<0||g+dg>15||b+db<0||b+db>15) continue;
+        count+=bins[(r+dr)*256+(g+dg)*16+b+db];
+      }
+      if(count>best){best=count;winner=key;}
+    }
+    const center=[winner>>8,(winner>>4)&15,winner&15];
+    const background=samples.filter(rgb=>rgb.every((v,c)=>Math.abs((v>>4)-center[c])<=1));
+    // Median only within the dominant cluster: stray hair never tints the fill.
+    const color=[0,1,2].map(c=>background.map(rgb=>rgb[c]).sort((a,b)=>a-b)[Math.floor(background.length/2)]);
     const canvas=new OffscreenCanvas(width,height), ctx=canvas.getContext('2d');
-    // Copy actual boundary pixels. No estimated colors, gradients or smoothing.
+    ctx.fillStyle='rgb('+color.join(',')+')';
+    ctx.fillRect(0,0,width,height);
+    // Preserve the original rectangle, including any transparent pixels inside it.
+    ctx.clearRect(x,y,w,h);
     ctx.imageSmoothingEnabled=false;
-    const right=width-x-w, bottom=height-y-h;
-    const copy=(sx,sy,sw,sh,dx,dy,dw,dh)=>{
-      if(dw>0 && dh>0) ctx.drawImage(bitmap,sx,sy,sw,sh,dx,dy,dw,dh);
-    };
-    copy(x,y,1,h,0,y,x,h);
-    copy(x+w-1,y,1,h,x+w,y,right,h);
-    copy(x,y,w,1,x,0,w,y);
-    copy(x,y+h-1,w,1,x,y+h,w,bottom);
-    copy(x,y,1,1,0,0,x,y);
-    copy(x+w-1,y,1,1,x+w,0,right,y);
-    copy(x,y+h-1,1,1,0,y+h,x,bottom);
-    copy(x+w-1,y+h-1,1,1,x+w,y+h,right,bottom);
-    // The original rectangle is never painted over by the background fill.
     ctx.drawImage(bitmap,x,y,w,h,x,y,w,h);
     self.postMessage({progress:'Guardando el fondo completado…',stage:'cpu'});
     return await canvas.convertToBlob({type:'image/png'});
