@@ -109,7 +109,8 @@ main.agarsito-editor {width:min(1440px,100%);max-width:none;height:100dvh;margin
 <input type="range" id="frame-zoom" min="100" max="250" value="100">
 <label for="frame-expand">Ampliar lienzo <output id="frame-expand-value">0 %</output></label>
 <input type="range" id="frame-expand" min="0" max="50" step="1" value="0">
-<button id="complete-frame" type="button" hidden>Completar con modelo de IA</button>
+<button id="complete-frame" type="button" hidden>Completar fondo rápido</button>
+<p>Relleno rápido para fondos lisos o de estudio; prolonga los colores de las esquinas. Conserva la foto original.</p>
 <p id="complete-frame-status" role="status"></p>
 <canvas id="frame-preview" aria-label="Vista previa del encuadre"></canvas>
 <p id="frame-status" role="status"></p>
@@ -1962,73 +1963,52 @@ function pasteFramePatch(ctx,patch,area,from,overlap,horizontal) {
   ctx.drawImage(tile.canvas,area.x,area.y);
 }
 
-async function extendFrame({photo,known,forceCpu=false}) {
+async function extendFrame({photo,known}) {
   const bitmap=await createImageBitmap(photo);
   try {
     const {width,height}=bitmap;
     if(width*height>16000000 || Math.max(width,height)>8192) throw Error('Reducí el lienzo a un máximo de 16 megapíxeles y 8192 px por lado.');
-    if(!known || known.width<=0 || known.height<=0) throw Error('El encuadre debe incluir parte de la foto.');
-    const sourceRegion=cleanFrameBoundary(bitmap,known);
-    const margins=frameMargins(width,height,sourceRegion);
-    const verticalLimit=Math.min(18,Math.max(6,Math.round(sourceRegion.height*0.012)));
-    const lateralLimit=Math.min(64,Math.max(10,Math.round(sourceRegion.width*0.06)));
-    const jobs=[];
-    const thin=margins.filter(m=>m.horizontal ? m.h<=verticalLimit : m.w<=lateralLimit);
-    for(const margin of margins){
-      if(thin.includes(margin)) continue;
-      const length=margin.horizontal?margin.w:margin.h;
-      const depth=margin.horizontal?margin.h:margin.w;
-      const step=Math.max(512,depth,Math.ceil(length/5));
-      for(let pos=0;pos<length;pos+=step){
-        const overlap=Math.min(pos,32);
-        const size=Math.min(length,pos+step)-pos+overlap;
-        const area=margin.horizontal
-          ? {...margin,x:margin.x+pos-overlap,w:size}
-          : {...margin,y:margin.y+pos-overlap,h:size};
-        jobs.push({area,overlap});
+    if(!known || known.width<=0 || known.height<=0 || known.x<0 || known.y<0 ||
+      known.x+known.width>width || known.y+known.height>height) throw Error('El encuadre debe incluir parte de la foto.');
+    self.postMessage({progress:'Completando el fondo sin descargar modelos…',stage:'cpu'});
+    // Small corner samples describe studio backgrounds without reflecting the person.
+    const {x,y,width:w,height:h}=known;
+    const size=Math.max(1,Math.min(16,Math.floor(Math.min(w,h)*0.025)));
+    const sample=new OffscreenCanvas(size,size).getContext('2d',{willReadFrequently:true});
+    const colorAt=(sx,sy)=>{
+      sample.clearRect(0,0,size,size);
+      sample.drawImage(bitmap,sx,sy,size,size,0,0,size,size);
+      const pixels=sample.getImageData(0,0,size,size).data;
+      const channels=[[],[],[]];
+      for(let i=0;i<pixels.length;i+=4) if(pixels[i+3]>240){
+        for(let c=0;c<3;c++) channels[c].push(pixels[i+c]);
       }
-    }
-    const canvas=new OffscreenCanvas(width,height);
-    const ctx=canvas.getContext('2d',{willReadFrequently:true});
-    const drawThin=()=>{
-      ctx.clearRect(0,0,width,height);
-      for(const margin of thin) extendThinMargin(ctx,bitmap,sourceRegion,margin);
+      if(!channels[0].length) throw Error('Las esquinas deben tener fondo visible. Colocá primero un fondo de color.');
+      return channels.map(values=>values.sort((a,b)=>a-b)[Math.floor(values.length/2)]);
     };
-    const finish=async()=>{
-      self.postMessage({progress:'Guardando el encuadre ampliado…',stage:'cpu'});
-      const {x,y,width:w,height:h}=sourceRegion;
-      ctx.drawImage(bitmap,x,y,w,h,x,y,w,h);
-      return canvas.convertToBlob({type:'image/png'});
-    };
-    if(!jobs.length){
-      self.postMessage({progress:'Extendiendo los bordes estrechos a resolución original…'});
-      drawThin();
-      return finish();
+    const corners=[colorAt(x,y),colorAt(x+w-size,y),colorAt(x,y+h-size),colorAt(x+w-size,y+h-size)];
+    // Render a tiny color field, then let Canvas scale it in native code.
+    const field=new OffscreenCanvas(64,64), fctx=field.getContext('2d');
+    const pixels=fctx.createImageData(64,64);
+    for(let row=0;row<64;row++) for(let col=0;col<64;col++){
+      const tx=Math.max(0,Math.min(1,(col*width/63-x)/Math.max(1,w-1)));
+      const ty=Math.max(0,Math.min(1,(row*height/63-y)/Math.max(1,h-1)));
+      const i=(row*64+col)*4;
+      for(let c=0;c<3;c++) pixels.data[i+c]=
+        (corners[0][c]*(1-tx)+corners[1][c]*tx)*(1-ty)+
+        (corners[2][c]*(1-tx)+corners[3][c]*tx)*ty;
+      pixels.data[i+3]=255;
     }
-    const {image}=await runRepairModel('lama',undefined,forceCpu,async(ort,session)=>{
-      drawThin();
-      for(const [index,{area,overlap}] of jobs.entries()){
-        self.postMessage({progress:'LaMa · ampliando margen '+(index+1)+' de '+jobs.length+'…'});
-        const padding=Math.max(112,Math.min(480,Math.round((area.horizontal?area.h:area.w)*1.15)));
-        const crop=lamaContext(area,width,height,padding);
-        const sample=drawLamaSample(bitmap,crop);
-        const {ctx:sampleCtx,x,y,w,h,sx,sy}=sample;
-        const mask=new Float32Array(512*512).fill(1);
-        for(let row=0;row<h;row++) for(let col=0;col<w;col++){
-          const px=crop.x+(col+0.5)/sx,py=crop.y+(row+0.5)/sy;
-          const inside=px>=sourceRegion.x && px<sourceRegion.x+sourceRegion.width &&
-            py>=sourceRegion.y && py<sourceRegion.y+sourceRegion.height;
-          if(inside) mask[(row+y)*512+col+x]=0;
-        }
-        const patch=await runLamaPatch(ort,session,sampleCtx,mask);
-        pasteFramePatch(ctx,patch,area,{x:x+(area.x-crop.x)*sx,y:y+(area.y-crop.y)*sy,w:area.w*sx,h:area.h*sy},
-          overlap,area.horizontal);
-      }
-      self.postMessage({progress:'Integrando la unión con la foto original…',stage:'cpu'});
-      blendExtendedFrame(ctx,bitmap,sourceRegion);
-      return finish();
-    });
-    return image;
+    fctx.putImageData(pixels,0,0);
+    const canvas=new OffscreenCanvas(width,height), ctx=canvas.getContext('2d');
+    ctx.imageSmoothingEnabled=true;
+    ctx.imageSmoothingQuality='high';
+    ctx.drawImage(field,0,0,width,height);
+    // Clear the original rectangle before copying, preserving even its transparency.
+    ctx.clearRect(x,y,w,h);
+    ctx.drawImage(bitmap,x,y,w,h,x,y,w,h);
+    self.postMessage({progress:'Guardando el fondo completado…',stage:'cpu'});
+    return await canvas.convertToBlob({type:'image/png'});
   } finally { bitmap.close(); }
 }
 
@@ -3133,7 +3113,7 @@ completeFrame.onclick = async () => {
     }
     frameFill?.bitmap.close();
     frameFill = {image,bitmap};
-    completeFrameStatus.textContent = 'Margen integrado con la foto. Podés guardar el avance o descargarlo.';
+    completeFrameStatus.textContent = 'Fondo completado sin IA. Podés guardar el avance o descargarlo.';
     showFramePreview();
   } catch (error) {
     completeFrameStatus.textContent = error.message;
