@@ -6,7 +6,7 @@ for(const file of ['index.html','docs/index.html']){
  let closed=0;
  class Canvas{
   constructor(width,height){this.width=width;this.height=height;this.data=new Uint8ClampedArray(width*height*4);}
-  getContext(){const canvas=this;return {imageSmoothingEnabled:true,drawImage(src,sx,sy,sw,sh,dx,dy,dw,dh){
+  getContext(){const canvas=this;return {imageSmoothingEnabled:true,fillStyle:'',fillRect(x,y,w,h){const rgb=this.fillStyle.match(/\d+/g).map(Number);for(let row=y;row<y+h;row++)for(let col=x;col<x+w;col++)canvas.data.set([...rgb,255],(row*canvas.width+col)*4);},clearRect(x,y,w,h){for(let row=y;row<y+h;row++)for(let col=x;col<x+w;col++)canvas.data.fill(0,(row*canvas.width+col)*4,(row*canvas.width+col)*4+4);},getImageData(){return {data:canvas.data};},drawImage(src,sx,sy,sw,sh,dx,dy,dw,dh){
    assert.equal(this.imageSmoothingEnabled,false);
    for(let row=0;row<dh;row++)for(let col=0;col<dw;col++){
     const from=((sy+Math.floor(row*sh/dh))*src.width+sx+Math.floor(col*sw/dw))*4;
@@ -18,20 +18,25 @@ for(const file of ['index.html','docs/index.html']){
  }
  const context=vm.createContext({OffscreenCanvas:Canvas,createImageBitmap:async photo=>({...photo,close(){closed++;}}),self:{postMessage(){}}});
  vm.runInContext(code,context);
- for(const known of [{x:2,y:3,width:4,height:3},{x:0,y:0,width:4,height:3},{x:5,y:5,width:4,height:3},{x:3,y:2,width:1,height:1}]){
-  const photo=new Canvas(9,8);
-  for(let y=known.y;y<known.y+known.height;y++)for(let x=known.x;x<known.x+known.width;x++)
-   photo.data.set([x*23,y*29,(x+y)*11,255],(y*9+x)*4);
+ const known={x:5,y:5,width:30,height:30};
+ for(const bg of [[51,128,197],[15,16,31],[223,219,204],[18,18,18]]){
+  const photo=new Canvas(40,40);
+  for(let y=5;y<35;y++)for(let x=5;x<35;x++)photo.data.set([...bg,255],(y*40+x)*4);
+  // A dark hair reaches the top border; a skin-colored object reaches the side.
+  for(let y=5;y<35;y++)photo.data.set([1,2,3,255],(y*40+20)*4);
+  for(let y=17;y<21;y++)photo.data.set([200,120,80,255],(y*40+5)*4);
+  // Transparency in the original must survive the fill.
+  photo.data.set([0,0,0,0],(20*40+15)*4);
   const output=await context.extendFrame({photo,known});
-  assert.equal(output.width,9);assert.equal(output.height,8);
-  for(let y=0;y<8;y++)for(let x=0;x<9;x++){
-   const sx=Math.max(known.x,Math.min(known.x+known.width-1,x));
-   const sy=Math.max(known.y,Math.min(known.y+known.height-1,y));
-   assert.deepEqual(Array.from(output.data.slice((y*9+x)*4,(y*9+x)*4+4)),Array.from(photo.data.slice((sy*9+sx)*4,(sy*9+sx)*4+4)));
+  assert.equal(output.width,40);assert.equal(output.height,40);
+  for(let y=0;y<40;y++)for(let x=0;x<40;x++){
+   const at=(y*40+x)*4;
+   const expected=x>=5&&x<35&&y>=5&&y<35?Array.from(photo.data.slice(at,at+4)):[...bg,255];
+   assert.deepEqual(Array.from(output.data.slice(at,at+4)),expected);
   }
  }
  await assert.rejects(context.extendFrame({photo:new Canvas(9,8),known:{x:-1,y:0,width:3,height:3}}));
  assert.equal(closed,5);
- console.log(file+': exact border colors, all margins, original pixels, one-pixel source, bounds and cleanup OK');
+ console.log(file+': dominant tone, stray hair/skin rejection, dark background, bin boundaries, original transparency and bounds OK');
 }
 })();
