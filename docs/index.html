@@ -806,7 +806,45 @@ function pngChunk(type,bytes) {
   return chunk;
 }
 
-function createBandPng(width,height) {
+// PNG filters are reversible byte predictors, not image processing.
+function pngPaeth(a,b,c){
+  const p=a+b-c,pa=Math.abs(p-a),pb=Math.abs(p-b),pc=Math.abs(p-c);
+  return pa<=pb && pa<=pc ? a : pb<=pc ? b : c;
+}
+function pngPredict(type,a,b,c){
+  switch(type){case 0:return 0;case 1:return a;case 2:return b;case 3:return (a+b)>>>1;case 4:return pngPaeth(a,b,c);default:throw Error('Filtro PNG inválido.');}
+}
+function filterPngRow(raw,previous,bpp,output){
+  // Score representative pixels to keep the CPU cost modest on very large images.
+  const scores=[0,0,0,0,0];
+  for(let base=0;base<raw.length;base+=bpp*4){
+    for(let x=base;x<Math.min(base+bpp,raw.length);x++){
+      const v=raw[x],a=x>=bpp?raw[x-bpp]:0,b=previous[x],c=x>=bpp?previous[x-bpp]:0;
+      for(let type=0;type<5;type++){
+        const d=(v-pngPredict(type,a,b,c))&255;scores[type]+=Math.min(d,256-d);
+      }
+    }
+  }
+  let type=1;
+  for(let i=0;i<5;i++)if(scores[i]<scores[type])type=i;
+  output[0]=type;
+  for(let x=0;x<raw.length;x++){
+    const a=x>=bpp?raw[x-bpp]:0,b=previous[x],c=x>=bpp?previous[x-bpp]:0;
+    output[x+1]=raw[x]-pngPredict(type,a,b,c);
+  }
+  previous.set(raw);
+}
+function unfilterPngRow(row,previous,bpp){
+  const type=row[0];
+  if(type>4)throw Error('Filtro PNG inválido.');
+  for(let x=0;x<previous.length;x++){
+    const a=x>=bpp?row[x+1-bpp]:0,b=previous[x],c=x>=bpp?previous[x-bpp]:0;
+    row[x+1]=(row[x+1]+pngPredict(type,a,b,c))&255;
+  }
+  previous.set(row.subarray(1));
+}
+
+function createBandPng(width,height,bpp=4,colorType=6) {
   if (typeof CompressionStream==='undefined' || typeof DecompressionStream==='undefined') {
     throw Error('Este navegador no puede guardar ampliaciones grandes por bandas. Actualizá el navegador.');
   }
@@ -814,10 +852,11 @@ function createBandPng(width,height) {
   const view=new DataView(header.buffer);
   view.setUint32(0,width);
   view.setUint32(4,height);
-  header.set([8,6],8);
+  header.set([8,colorType],8);
   const parts=[Uint8Array.of(137,80,78,71,13,10,26,10),pngChunk('IHDR',header)];
   const idat=[];
   let offset=33, totalRows=0;
+  const previous=new Uint8Array(width*bpp);
   const stream=new CompressionStream('deflate');
   const writer=stream.writable.getWriter();
   const read=(async()=>{
@@ -836,15 +875,14 @@ function createBandPng(width,height) {
   read.catch(()=>{});
   return {
     async write(pixels,rows) {
-      const stride=width*4;
+      const stride=width*bpp;
       if (pixels.length!==stride*rows || totalRows+rows>height) throw Error('Banda de imagen inválida.');
       for(let row=0;row<rows;row+=8){
         const count=Math.min(8,rows-row);
         const filtered=new Uint8Array((stride+1)*count);
         for(let i=0;i<count;i++){
           const start=(row+i)*stride, dest=i*(stride+1);
-          filtered[dest]=1;
-          for(let j=0;j<stride;j++) filtered[dest+1+j]=pixels[start+j]-(j>=4 ? pixels[start+j-4] : 0);
+          filterPngRow(pixels.subarray(start,start+stride),previous,bpp,filtered.subarray(dest,dest+stride+1));
         }
         await writer.write(filtered);
       }
@@ -859,6 +897,66 @@ function createBandPng(width,height) {
     },
     async abort() { await writer.abort().catch(()=>{}); await read.catch(()=>{}); }
   };
+}
+
+// Recompress encoded samples directly: no canvas, no resize, no color conversion.
+// Keep the original header, palette, profiles, DPI and other ancillary chunks.
+async function optimizeLosslessPng(blob){
+  if(blob.type!=='image/png' || typeof CompressionStream==='undefined' || typeof DecompressionStream==='undefined')return blob;
+  const head=new Uint8Array(await blob.slice(0,33).arrayBuffer());
+  if(head.length!==33 || ![137,80,78,71,13,10,26,10].every((v,i)=>head[i]===v))return blob;
+  const h=new DataView(head.buffer), width=h.getUint32(16),height=h.getUint32(20),depth=head[24],color=head[25];
+  const bpp=({0:1,2:3,3:1,4:2,6:4})[color];
+  if(h.getUint32(8)!==13 || String.fromCharCode(...head.subarray(12,16))!=='IHDR' || !bpp || depth!==8 || head[26] || head[27] || head[28] || !width || !height || width*height>64000000 || Math.max(width,height)>16384)return blob;
+  const before=[],after=[],compressed=[];
+  let pos=8,seen=false,ended=false,done=false;
+  while(pos+12<=blob.size){
+    const bytes=new Uint8Array(await blob.slice(pos,pos+8).arrayBuffer()),len=new DataView(bytes.buffer).getUint32(0),type=String.fromCharCode(...bytes.subarray(4));
+    const end=pos+12+len;if(end>blob.size)return blob;
+    if(['acTL','fcTL','fdAT','dSIG'].includes(type))return blob;
+    if(type==='IDAT'){
+      if(ended)return blob;
+      compressed.push(blob.slice(pos+8,pos+8+len));seen=true;
+    }else{
+      if(seen)ended=true;
+      (seen?after:before).push(blob.slice(pos,end));
+    }
+    pos=end;
+    if(type==='IEND'){done=true;break;}
+  }
+  if(!seen || !done || pos!==blob.size)return blob;
+  const reader=new Blob(compressed).stream().pipeThrough(new DecompressionStream('deflate')).getReader();
+  const encoder=createBandPng(width,height,bpp,color);
+  let finished=false,chunk=new Uint8Array(),offset=0;
+  const stride=width*bpp,previous=new Uint8Array(stride),row=new Uint8Array(stride+1),bandRows=Math.min(16,height);
+  const band=new Uint8Array(stride*bandRows);
+  try{
+    for(let y=0;y<height;y++){
+      for(let filled=0;filled<row.length;){
+        if(offset===chunk.length){
+          const next=await reader.read();if(next.done)throw Error('PNG incompleto.');
+          chunk=next.value;offset=0;if(!chunk.length)continue;
+        }
+        const n=Math.min(row.length-filled,chunk.length-offset);
+        row.set(chunk.subarray(offset,offset+n),filled);filled+=n;offset+=n;
+      }
+      unfilterPngRow(row,previous,bpp);
+      band.set(row.subarray(1),(y%bandRows)*stride);
+      if(y%bandRows===bandRows-1 || y===height-1){
+        const rows=y%bandRows+1;
+        await encoder.write(band.subarray(0,rows*stride),rows);
+      }
+    }
+    if(offset!==chunk.length)throw Error('PNG con datos adicionales.');
+    for(;;){const extra=await reader.read();if(extra.done)break;if(extra.value.length)throw Error('PNG con datos adicionales.');}
+    const result=await encoder.finish();finished=true;
+    const idatChunks=result.idat.map(([at,n])=>result.png.slice(at-8,at+n+4));
+    const optimized=new Blob([blob.slice(0,8),...before,...idatChunks,...after],{type:'image/png'});
+    return optimized.size<blob.size?optimized:blob;
+  }finally{
+    await reader.cancel().catch(()=>{});
+    if(!finished)await encoder.abort();
+  }
 }
 
 function createRestorationBands(width,height,image) {
@@ -901,7 +999,7 @@ async function exportRestorationBands({photo,png,idat,width,height,strength}) {
   const ctx=canvas.getContext('2d',{willReadFrequently:true});
   let current=new Uint8Array(), consumed=0, succeeded=false;
   const stride=width*4;
-  const row=new Uint8Array(stride+1);
+  const row=new Uint8Array(stride+1),previous=new Uint8Array(stride);
   try {
     for(let top=0;top<height;top+=48){
       const rows=Math.min(48,height-top);
@@ -922,9 +1020,9 @@ async function exportRestorationBands({photo,png,idat,width,height,strength}) {
           filled+=count;
           consumed+=count;
         }
-        if(row[0]!==1) throw Error('Formato de banda inesperado.');
+        unfilterPngRow(row,previous,4);
         for(let x=0;x<stride;x++){
-          const enhanced=row[x+1]=(row[x+1]+(x>=4 ? row[x-3] : 0))&255;
+          const enhanced=row[x+1];
           const index=y*stride+x;
           if((x&3)!==3) pixels[index]+=strength*(enhanced-pixels[index]);
         }
@@ -1060,6 +1158,10 @@ async function applyMeshAtOriginalSize({photo,overlay}) {
 
 self.onmessage = async ({data}) => {
   if (data.hybridCpuTask) return runHybridCpu(data);
+  if(data.losslessPng){
+    try{self.postMessage({png:await optimizeLosslessPng(data.losslessPng)});}catch(error){self.postMessage({error:error.message});}
+    return;
+  }
   if (data.meshJob) {
     try { self.postMessage(await applyMeshAtOriginalSize(data.meshJob)); }
     catch(error) { self.postMessage({error:error.message}); }
@@ -3351,12 +3453,7 @@ saveFrame.onclick = async () => {
   saveFrame.disabled = true;
   try {
     const png = frameFill?.image || await framedPng(frameImage, box);
-    const link = document.createElement('a');
-    const url = URL.createObjectURL(png);
-    link.href = url;
-    link.download = name;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    await downloadEdit(png,name);
   } catch (error) {
     frameStatus.textContent = error.message || 'No se pudo exportar el encuadre.';
   } finally {
@@ -4178,7 +4275,7 @@ async function finishRestoration(continueEditing) {
   try{
     const blob=await restoredPhotoBlob();
     if(continueEditing) setWorkingPhoto(blob,'Foto restaurada',true);
-    else downloadEdit(blob,blob.name || (enlargedRestoration ? 'foto-superresolucion-x2.png' : 'foto-mejorada.png'));
+    else await downloadEdit(blob,blob.name || (enlargedRestoration ? 'foto-superresolucion-x2.png' : 'foto-mejorada.png'));
   }catch(error){restoreStatus.textContent='No se pudo guardar el resultado. '+error.message;}
   finally{busy(false);}
 }
@@ -4439,7 +4536,30 @@ async function refreshColorSource(){
     useColor.disabled=saveColor.disabled=editorBusy;
   }catch(error){if(version===colorVersion) colorStatus.textContent=error.message;}
 }
-function downloadEdit(blob,name){
+async function optimizeDownloadPng(blob){
+  if(blob.type!=='image/png' || typeof CompressionStream==='undefined' || typeof DecompressionStream==='undefined')return blob;
+  let worker,url,timer;
+  try{
+    url=URL.createObjectURL(new Blob([modelWorkerCode('restore-worker')],{type:'text/javascript'}));
+    worker=new Worker(url,{type:'module'});
+    return await new Promise((resolve,reject)=>{
+      worker.onmessage=({data})=>data.png?resolve(data.png):reject(Error(data.error||'No se pudo optimizar el PNG.'));
+      worker.onerror=()=>reject(Error('No se pudo optimizar el PNG.'));
+      timer=setTimeout(()=>reject(Error('Tiempo de compresión agotado.')),120000);
+      worker.postMessage({losslessPng:blob});
+    });
+  }catch{return blob;}finally{clearTimeout(timer);worker?.terminate();if(url)URL.revokeObjectURL(url);}
+}
+async function downloadEdit(blob,name){
+  const original=blob;
+  if(blob.type==='image/png'){
+    workspaceStatus.textContent='Optimizando PNG sin pérdida de píxeles…';
+    blob=await optimizeDownloadPng(blob);
+    const mb=n=>(n/1000000).toFixed(2)+' MB';
+    workspaceStatus.textContent=blob.size<original.size
+      ? 'PNG sin pérdida: '+mb(original.size)+' → '+mb(blob.size)+'. Misma resolución.'
+      : 'PNG sin pérdida: '+mb(blob.size)+'. Se conserva el archivo original si no se puede reducir.';
+  }
   const url=URL.createObjectURL(blob);
   const link=document.createElement('a');
   link.href=url;
@@ -4458,7 +4578,7 @@ async function finishColor(continueEditing){
       blob=await canvas.convertToBlob({type:'image/png'});
     }
     if(continueEditing) setWorkingPhoto(blob,'Foto con color ajustado',true);
-    else downloadEdit(blob,blob.name || 'foto-color.png');
+    else await downloadEdit(blob,blob.name || 'foto-color.png');
   }catch(error){colorStatus.textContent=error.message;}
   finally{busy(false);}
 }
@@ -4879,6 +4999,7 @@ const saveWorkspace = document.createElement('button');
 saveWorkspace.textContent = 'Guardar avance';
 const exportWorkspace = document.createElement('button');
 exportWorkspace.textContent = 'Descargar';
+exportWorkspace.title='PNG optimizado sin pérdida: conserva resolución, transparencia y píxeles.';
 const lockSliders=document.createElement('button');
 lockSliders.type='button';
 lockSliders.id='lock-sliders';
@@ -5364,7 +5485,7 @@ exportWorkspace.onclick = async () => {
     const draft = await workspaceOutput();
     const blob = draft.cutoutActive ? draft.cutout : draft.photo;
     const extension = {'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/avif':'avif'}[blob.type];
-    downloadEdit(blob,blob.name || 'foto-editada'+(extension ? '.'+extension : ''));
+    await downloadEdit(blob,blob.name || 'foto-editada'+(extension ? '.'+extension : ''));
   } catch (error) { workspaceStatus.textContent = 'No se pudo descargar. '+error.message; }
   finally { busy(false); syncWorkspaceView(); }
 };
