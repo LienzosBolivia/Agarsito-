@@ -844,7 +844,7 @@ function unfilterPngRow(row,previous,bpp){
   previous.set(row.subarray(1));
 }
 
-function createBandPng(width,height,bpp=4,colorType=6) {
+function createBandPng(width,height,bpp=4,colorType=6,optimize=false) {
   if (typeof CompressionStream==='undefined' || typeof DecompressionStream==='undefined') {
     throw Error('Este navegador no puede guardar ampliaciones grandes por bandas. Actualizá el navegador.');
   }
@@ -882,7 +882,11 @@ function createBandPng(width,height,bpp=4,colorType=6) {
         const filtered=new Uint8Array((stride+1)*count);
         for(let i=0;i<count;i++){
           const start=(row+i)*stride, dest=i*(stride+1);
-          filterPngRow(pixels.subarray(start,start+stride),previous,bpp,filtered.subarray(dest,dest+stride+1));
+          if(optimize)filterPngRow(pixels.subarray(start,start+stride),previous,bpp,filtered.subarray(dest,dest+stride+1));
+          else {
+            filtered[dest]=1;
+            for(let j=0;j<stride;j++)filtered[dest+1+j]=pixels[start+j]-(j>=bpp?pixels[start+j-bpp]:0);
+          }
         }
         await writer.write(filtered);
       }
@@ -926,7 +930,7 @@ async function optimizeLosslessPng(blob){
   }
   if(!seen || !done || pos!==blob.size)return blob;
   const reader=new Blob(compressed).stream().pipeThrough(new DecompressionStream('deflate')).getReader();
-  const encoder=createBandPng(width,height,bpp,color);
+  const encoder=createBandPng(width,height,bpp,color,true);
   let finished=false,chunk=new Uint8Array(),offset=0;
   const stride=width*bpp,previous=new Uint8Array(stride),row=new Uint8Array(stride+1),bandRows=Math.min(16,height);
   const band=new Uint8Array(stride*bandRows);
@@ -1143,11 +1147,20 @@ async function applyRetouchStrokePixels({photo,stroke,radius,mode}){
  }finally{if(!finished)await encoder?.abort();image.close();}
 }
 
-async function resizeToSavedResolution({photo,width,height,cropOnly=false,sourceBox}){
- if(!Number.isInteger(width) || !Number.isInteger(height) || width<1 || height<1 || width*height>64000000 || Math.max(width,height)>16384)throw Error('La resolución solicitada supera los límites del editor.');
+function scaleFrameBox(box,sourceWidth,sourceHeight,targetWidth,targetHeight){
+ const sx=targetWidth/sourceWidth,sy=targetHeight/sourceHeight;
+ const x=Math.round(box.x*sx),y=Math.round(box.y*sy);
+ return {x,y,width:Math.max(1,Math.round((box.x+box.width)*sx)-x),height:Math.max(1,Math.round((box.y+box.height)*sy)-y)};
+}
+async function resizeToSavedResolution({photo,width,height,cropOnly=false,sourceBox,frameSourceSize}){
  const image=await createImageBitmap(photo);let encoder,finished=false;
  try{
-  if(!sourceBox && image.width===width && image.height===height)return {png:photo,width,height};
+  if(sourceBox && frameSourceSize){
+    sourceBox=scaleFrameBox(sourceBox,frameSourceSize.width,frameSourceSize.height,image.width,image.height);
+    width=sourceBox.width;height=sourceBox.height;
+  }
+  if(!Number.isInteger(width) || !Number.isInteger(height) || width<1 || height<1 || width*height>64000000 || Math.max(width,height)>16384)throw Error('La resolución solicitada supera los límites del editor.');
+  if((!sourceBox || (sourceBox.x===0 && sourceBox.y===0)) && image.width===width && image.height===height)return {png:photo,width,height};
   encoder=createBandPng(width,height);
   const tileWidth=Math.min(2048,width),bandHeight=32;
   const canvas=new OffscreenCanvas(tileWidth,bandHeight),ctx=canvas.getContext('2d',{willReadFrequently:true});
@@ -4351,6 +4364,7 @@ async function restoredPhotoBlob() {
   const strength=Number(restoreStrength.value)/100;
   if (!strength) return restoreFile;
   const {data}=restoreDraftData;
+  if(strength===1 && (data.super2 || data.nativeFocus))return data.png;
   if (data.idat) {
     if(strength===1) return data.png;
     return renderBandExport({photo:restoreFile,png:data.png,idat:data.idat,width:data.width*2,height:data.height*2,strength});
@@ -4397,8 +4411,36 @@ async function showRestoration(data,photo,variant,showImproved=true,strength=100
   const {png,previewPng,beforePng,idat,reference,width,height,super2,nativeFocus}=data;
   restoreDraftData={data:{png,previewPng,beforePng,idat,reference,width,height,super2,nativeFocus},photo,variant};
 }
-function startRestoration(useCpu, fallbackMessage = '') {
-  if (restoreButton.disabled) return;
+async function commitRestorationForNextTool(){
+  if(!restoredBitmap || !restoreDraftData)return;
+  const keptFrame=frameImage && !framing.hidden?frameControls.map(control=>control.value):null;
+  const keptRanges=keptFrame?Object.fromEntries([frameX,frameY,frameSize].map(c=>[c.id,[c.value,c.min,c.max]])):null;
+  const wasCutout=!!(savedCutoutActive && cutoutBlob);
+  rememberWorkspaceChange();
+  busy(true);
+  try{
+    const result=await restoredPhotoBlob();
+    // A preview is not the full image. Always use the full output blob.
+    const previousRestore=restoringDraft;restoringDraft=true;
+    try{
+      setWorkingPhoto(result,'Foto restaurada',true);
+      if(wasCutout){showCutout(result);savedCutoutActive=true;await refreshColorSource();}
+      if(keptFrame){
+        busy(true);
+        await openFraming(savedCutoutActive?after:before,'Encuadre conservado',keptFrame);
+        restoreSliderStates(keptRanges);
+        if(frameImage)showFramePreview();
+      }
+    }finally{restoringDraft=previousRestore;}
+  }finally{busy(false);}
+  await saveLatestWork();
+}
+async function startRestoration(useCpu, fallbackMessage = '') {
+  if (restoreButton.disabled || editorBusy) return;
+  if(restoredBitmap && restoreDraftData){
+    try{await commitRestorationForNextTool();}
+    catch(error){restoreStatus.textContent='No se pudo aplicar la mejora anterior: '+error.message;return;}
+  }
   useCpu ||= !navigator.gpu;
   clearRestoration();
   busy(true);
@@ -4446,6 +4488,7 @@ function startRestoration(useCpu, fallbackMessage = '') {
       if (!data.png) throw Error(data.error);
       await showRestoration(data,photo,variant);
       restoreStatus.textContent = enlargedRestoration ? 'Superresolución IA ×2 · salida: ' + (data.idat ? data.width*2 : restoredBitmap.width) + ' × ' + (data.idat ? data.height*2 : restoredBitmap.height) + ' px · ' + data.route + ' · ' + (data.processingMs / 1000).toFixed(1) + ' s de procesamiento. ' + (data.timing ? data.timing.blocks + ' bloques de ' + data.core + ' px · entrada GPU: ' + (data.uploadByTile ? 'por bloques' : 'foto completa') + ' · hilos lógicos informados: ' + (data.cpuThreads ?? 'sin dato') + ' · preparación y envío: ' + Math.round(data.timing.uploadMs) + ' ms · llamada al modelo: ' + Math.round(data.timing.runMs) + ' ms · composición y sincronización: ' + Math.round(data.timing.finishMs) + ' ms · PNG: ' + Math.round(data.timing.pngMs) + ' ms · descansos: ' + Math.round(data.timing.restMs) + ' ms.' : '') : data.duration !== undefined ? 'Nitidez en ' + data.route + ' · ' + data.duration + ' ms · entrada: ' + data.width + ' × ' + data.height + ' px.' : 'Modelo ejecutado en ' + data.route + ' · primer bloque: ' + data.firstTileMs + ' ms · bloque: ' + data.core + ' px · entrada de IA: ' + data.width + ' × ' + data.height + ' px.';
+      restoreStatus.textContent += ' · Para mejorar otra vez, ejecutá el modelo sobre este resultado; no hace falta descargarlo.';
       if (data.hybrid) {
         if (!enlargedRestoration) restoreStatus.textContent = 'Restauración · ' + (data.processingMs/1000).toFixed(1) + ' s · bloques de ' + data.core + ' px.';
         restoreStatus.textContent += ' Reparto · GPU: ' + data.timing.gpuBlocks + ' · CPU: ' + data.timing.cpuBlocks + '.' +
@@ -5845,20 +5888,21 @@ async function workspaceOutput({mergeLayer=true,applyFrame=mergeLayer}={}){
  const output=await workspaceBaseOutput();
  let photo=output.cutoutActive?output.cutout:output.photo;
  if(mergeLayer && separateMeshLayer)photo=(await renderSeparateMesh(photo,separateMeshLayer)).png;
- if(applyFrame && frameImage && !framing.hidden){
-  if(frameFill && !separateMeshLayer)return {photo:frameFill.image};
-  photo=await exportFramePixels(photo,currentFrame());
+ // Restoration shows the entire enhanced image, not a crop preview. Export it as shown.
+ if(applyFrame && workspaceTab!=='restore' && frameImage && !framing.hidden){
+  if(frameFill && !separateMeshLayer && workspaceTab==='frame')return {photo:frameFill.image};
+  photo=await exportFramePixels(photo,currentFrame(),{width:frameImage.naturalWidth,height:frameImage.naturalHeight});
  }else if(!mergeLayer || !separateMeshLayer)return output;
  return {photo};
 }
-async function exportFramePixels(photo,box){
+async function exportFramePixels(photo,box,frameSourceSize){
  let worker,url;
  try{
   url=URL.createObjectURL(new Blob([modelWorkerCode('restore-worker')],{type:'text/javascript'}));worker=new Worker(url,{type:'module'});
   const result=await new Promise((resolve,reject)=>{
    worker.onmessage=({data})=>data.png?resolve(data):reject(Error(data.error || 'No se pudo exportar el encuadre.'));
    worker.onerror=()=>reject(Error('El navegador interrumpió la exportación.'));
-   worker.postMessage({resizeJob:{photo,width:box.width,height:box.height,cropOnly:true,sourceBox:box}});
+   worker.postMessage({resizeJob:{photo,width:box.width,height:box.height,cropOnly:true,sourceBox:box,frameSourceSize}});
   });return result.png;
  }finally{worker?.terminate();if(url)URL.revokeObjectURL(url);}
 }
