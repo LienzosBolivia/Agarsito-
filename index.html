@@ -3908,13 +3908,39 @@ function showMesh(png,preview,dimensionsNotice='') {
 }
 catalogMesh.oninput = () => {
   meshFile.value="";
+  setMeshTransformState();
   clearMesh();
   refreshMeshControls();
 };
+// A mesh is designed for the final visible canvas, not for the uncropped source.
+// Materialize the chosen frame once, before drawing the overlay (including transparent margins).
+async function prepareMeshBase(source){
+  if(!frameImage || framing.hidden)return {photo:source.blob,framed:false};
+  const box=currentFrame();
+  const frameSourceSize={width:frameImage.naturalWidth,height:frameImage.naturalHeight};
+  const matchingSource=(frameImage===before && source.blob===workingPhoto) || (frameImage===after && source.blob===cutoutBlob) || (frameImage===composite && source.blob===compositeBlob);
+  const photo=frameFill && matchingSource ? frameFill.image : await exportFramePixels(source.blob,box,frameSourceSize);
+  return {photo,framed:true};
+}
+function commitMeshBase(base,force=false){
+  if(!base.framed && (!force || base.photo===workingPhoto))return;
+  const previous=restoringDraft;restoringDraft=true;
+  try{
+    if(base.photo!==workingPhoto || compositeBlob || cutoutBlob) setWorkingPhoto(base.photo,'Foto base de la malla',true,false);
+    else closeFraming();
+    if(base.framed){
+      // The previous crop is now part of the base. Do not apply it a second time.
+      format.value='original';
+      frameX.min=frameY.min='0';frameX.max=frameY.max='100';frameX.value=frameY.value='50';
+      frameSize.min='-150';frameSize.max='150';frameSize.value='0';
+    }
+  }finally{restoringDraft=previous;busy(true);}
+}
 meshButton.onclick = async () => {
   if (meshButton.disabled || editorBusy) return;
   const source = meshSource();
   const number = catalogMesh.value.trim();
+  rememberWorkspaceChange();
   clearMesh();
   busy(true);
   meshStatus.textContent = 'Aplicando malla a resolución completa…';
@@ -3922,6 +3948,7 @@ meshButton.onclick = async () => {
   try {
     const custom=meshFile.files[0];
     const overlay=custom || await catalogAsset('mallas',number);
+    const base=await prepareMeshBase(source);
     if(meshSeparate.checked){
       const thumbnail=await createImageBitmap(overlay,{resizeWidth:1024,resizeQuality:'high'});
       let preview,anchor;
@@ -3931,7 +3958,7 @@ meshButton.onclick = async () => {
         anchor=meshVisibleAnchor(canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data,canvas.width,canvas.height);
         preview=await canvas.convertToBlob({type:'image/png'});canvas.width=canvas.height=1;
       }finally{thumbnail.close();}
-      if(source.blob!==workingPhoto)setWorkingPhoto(source.blob,'Foto base de la malla',true);
+      commitMeshBase(base,true);
       let dimensionsNotice='Malla separada: se ajusta al lienzo completo sin modificar los colores de la capa.';
       if(custom){
         const bytes=await overlay.slice(0,24).arrayBuffer(),header=new DataView(bytes);
@@ -3963,8 +3990,9 @@ meshButton.onclick = async () => {
       };
       worker.onerror=()=>reject(Error('El navegador interrumpió la aplicación de la malla.'));
       watch();
-      worker.postMessage({meshJob:{photo:source.blob,overlay,nativeSize:!!custom,placement:activeMeshPlacement()}});
+      worker.postMessage({meshJob:{photo:base.photo,overlay,nativeSize:!!custom,placement:activeMeshPlacement()}});
     });
+    commitMeshBase(base);
     showMesh(png,preview,dimensionsNotice);
     meshStatus.textContent='Malla aplicada: '+width+' × '+height+' px.';
   } catch(error) {
@@ -5380,16 +5408,20 @@ function syncSeparateMeshView(){
  const view=stage.querySelector('.stage-view.is-active');
  const image=view?.tagName==='CANVAS'?view:view?.querySelector('img');
  if(!image){separateMeshStage.style.display='none';return;}
- const r=image.getBoundingClientRect(),parent=stage.getBoundingClientRect();
- if(!r.width || !r.height){separateMeshStage.style.display='none';return;}
+ const bounds=image.getBoundingClientRect(),parent=stage.getBoundingClientRect();
+ const iw=image.naturalWidth || image.width,ih=image.naturalHeight || image.height;
+ if(!bounds.width || !bounds.height || !iw || !ih){separateMeshStage.style.display='none';return;}
+ const scale=Math.min(bounds.width/iw,bounds.height/ih),w=iw*scale,h=ih*scale;
+ const r={left:bounds.left+(bounds.width-w)/2,top:bounds.top+(bounds.height-h)/2,width:w,height:h};
  separateMeshStage.style.display='block';
- const placement=activeMeshPlacement() || {x:0,y:0,scale:1};
+ const placement=separateMeshLayer.placement || {x:0,y:0,scale:1};
  const anchor=separateMeshLayer.anchor || placement.anchor || {x:.5,y:.5};
  const box=displayedFrameBox;
  const sourceWidth=box?frameImage.naturalWidth:r.width,sourceHeight=box?frameImage.naturalHeight:r.height;
  const sx=box?r.width/box.width:1,sy=box?r.height/box.height:1;
  const originX=box?box.x:0,originY=box?box.y:0;
- separateMeshStage.style.clipPath=box?'inset('+Math.max(0,r.top-parent.top-stage.clientTop)+'px '+Math.max(0,parent.width-(r.left-parent.left)-r.width)+'px '+Math.max(0,parent.height-(r.top-parent.top)-r.height)+'px '+Math.max(0,r.left-parent.left-stage.clientLeft)+'px)':'';
+ const clipX=r.left-parent.left-stage.clientLeft,clipY=r.top-parent.top-stage.clientTop;
+ separateMeshStage.style.clipPath='inset('+Math.max(0,clipY)+'px '+Math.max(0,stage.clientWidth-clipX-r.width)+'px '+Math.max(0,stage.clientHeight-clipY-r.height)+'px '+Math.max(0,clipX)+'px)';
  for(const [name,value] of Object.entries({left:(r.left-parent.left-stage.clientLeft+((placement.x+anchor.x*(1-placement.scale))*sourceWidth-originX)*sx)+'px',top:(r.top-parent.top-stage.clientTop+((placement.y+anchor.y*(1-placement.scale))*sourceHeight-originY)*sy)+'px',width:(sourceWidth*placement.scale*sx)+'px',height:(sourceHeight*placement.scale*sy)+'px','max-width':'none','max-height':'none','margin':'0'}))separateMeshImage.style.setProperty(name,value,'important');
 }
 async function renderSeparateMesh(photo,layer){
@@ -5436,6 +5468,8 @@ const workspaceViews = [sharedFramePreview,originalView,cutoutView,compositeView
 for (const view of workspaceViews) {
   view.classList.add('stage-view');
   stage.append(view);
+  const img=view.tagName==='IMG'?view:view.querySelector('img');
+  if(img)img.addEventListener('load',()=>{if(separateMeshLayer || frameImage)syncWorkspaceView();});
 }
 
 const workspaceDefinitions = [
