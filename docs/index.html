@@ -109,7 +109,7 @@ main.agarsito-editor {width:min(1440px,100%);max-width:none;height:100dvh;margin
 <input type="range" id="frame-zoom" min="100" max="250" value="100">
 <label for="frame-expand">Ampliar lienzo <output id="frame-expand-value">0 %</output></label>
 <input type="range" id="frame-expand" min="0" max="50" step="1" value="0">
-<p>Si llegás al extremo del zoom o de la ampliación, soltá la barra y volvé a deslizar: el rango aumenta automáticamente.</p>
+<p>Todas las barras amplían su rango al llegar al extremo y soltarlas (salvo los mínimos físicos). Volvé a deslizar para continuar.</p>
 <button id="complete-frame" type="button" hidden>Completar fondo rápido</button>
 <p>Relleno rápido: analiza el fondo por filas y columnas, sigue sus variaciones de luz y descarta colores ajenos al tono base. Conserva la foto original.</p>
 <p id="complete-frame-status" role="status"></p>
@@ -3120,8 +3120,9 @@ async function openFraming(source, label) {
     applyFrame.hidden = false;
     orientation.value = source.naturalWidth > source.naturalHeight ? 'landscape' : 'portrait';
     frameX.value = frameY.value = '50';
-    frameZoom.max = '250';
-    frameExpand.max = '50';
+    frameX.min=frameY.min='0'; frameX.max=frameY.max='100';
+    frameZoom.min='100'; frameZoom.max = '250';
+    frameExpand.min='0'; frameExpand.max = '50';
     frameZoom.value = '100';
     frameExpand.value = '0';
     document.querySelector('#frame-source').textContent = label;
@@ -3141,32 +3142,59 @@ function closeFraming() {
   framePreview.width = framePreview.height = 1;
 }
 const frameControls=[format,orientation,frameX,frameY,frameZoom,frameExpand];
-// Keep the normal precision, but grow the range when a user reaches an end.
-function extendSizeRange(input, allowSmaller = false) {
-  const value = Number(input.value), max = Number(input.max), min = Number(input.min);
-  if (value >= max && max < Number.MAX_SAFE_INTEGER) {
-    input.max = String(Math.min(Number.MAX_SAFE_INTEGER, Math.ceil(max * 2)));
+// Dynamic bounds are UI state, not a pixel-allocation budget.
+function sliderFloor(input) {
+  const step=Number(input.step)||1;
+  if (['frame-x','frame-y','mesh-shift-x','mesh-shift-y','edit-light','edit-temp'].includes(input.id)) return -Number.MAX_SAFE_INTEGER;
+  if (input.id==='edit-sat') return -100; // zero chroma is the meaningful lower bound
+  if (['frame-expand','restore-strength'].includes(input.id)) return 0;
+  return step;
+}
+function extendSizeRange(input) {
+  const value=Number(input.value), min=Number(input.min), max=Number(input.max), step=Number(input.step)||1;
+  const floor=sliderFloor(input), limit=Number.MAX_SAFE_INTEGER;
+  const round=n=>Number(n.toFixed(8));
+  const span=Math.max(step,max-min);
+  if(value>=max && max<limit) input.max=String(round(Math.min(limit,max+Math.max(span,Math.abs(max)))));
+  if(value<=min && min>floor) {
+    const next=floor>0 ? Math.floor(min/2/step)*step : min-span;
+    input.min=String(round(Math.max(floor,next)));
   }
-  if (allowSmaller && value <= min && min > Number(input.step)) {
-    input.min = String(Math.max(Number(input.step), Math.floor(min / 2 / Number(input.step)) * Number(input.step)));
-  }
-  input.value = String(value);
+  input.value=String(value);
+}
+function setSliderValue(input, raw) {
+  const n=Number(raw), floor=sliderFloor(input);
+  if(!Number.isFinite(n)) return;
+  const value=Math.max(floor,Math.min(Number.MAX_SAFE_INTEGER,n));
+  input.min=String(Math.min(Number(input.min),value));
+  input.max=String(Math.max(Number(input.max),value));
+  input.value=String(value);
+  extendSizeRange(input);
 }
 function restoreFrameControls(values) {
-  frameControls.forEach((control,i) => {
-    if (values[i] == null) return;
-    if (control === frameZoom || control === frameExpand) {
-      const value = Number(values[i]);
-      if (!Number.isFinite(value) || value < Number(control.min)) return;
-      while (value >= Number(control.max) && Number(control.max) < Number.MAX_SAFE_INTEGER) {
-        control.max = String(Math.min(Number.MAX_SAFE_INTEGER, Number(control.max) * 2));
-      }
-      control.value = String(value);
-    } else control.value = values[i];
+  frameControls.forEach((control,i)=>{
+    if(values[i]==null)return;
+    if(control.type==='range')setSliderValue(control,values[i]);
+    else control.value=values[i];
   });
 }
+function snapshotSliderStates() {
+  const states=Object.fromEntries([...editor.querySelectorAll('input[type="range"][id]')].map(input=>[input.id,[input.value,input.min,input.max]]));
+  // The object selector module may be inserted after the first snapshot.
+  if(!states['object-brush'])states['object-brush']=['8','1','30'];
+  return states;
+}
+function restoreSliderStates(states) {
+  if(!states)return;
+  for(const [id,entry] of Object.entries(states)){
+    const input=document.getElementById(id);
+    if(!input || input.type!=='range' || !Array.isArray(entry))continue;
+    const [value,min,max]=entry.map(Number);
+    if(![value,min,max].every(Number.isFinite) || min>value || max<value || min<sliderFloor(input))continue;
+    input.min=String(min);input.max=String(max);input.value=String(value);
+  }
+}
 for (const control of frameControls) control.oninput=showFramePreview;
-for (const control of [frameZoom,frameExpand]) control.addEventListener('change',()=>extendSizeRange(control));
 frameOriginal.onclick = () => openFraming(before, 'Ajustá el encuadre de la foto activa.');
 frameCutout.onclick = () => openFraming(after, 'Encuadrá la silueta antes de elegir el fondo.');
 frameComposite.onclick = () => openFraming(composite, 'Foto con fondo');
@@ -4025,7 +4053,7 @@ async function showRestoration(data,photo,variant,showImproved=true,strength=100
   original.imageSmoothingQuality='high';
   original.drawImage(restoreOriginal,0,0,restoreBeforePreview.width,restoreBeforePreview.height);
   compareRestoration.checked=showImproved;
-  restoreStrength.value=strength;
+  setSliderValue(restoreStrength,strength);
   updateRestorationStrength();
   restoreResult.hidden = false;
   const {png,previewPng,beforePng,idat,reference,width,height,super2,nativeFocus}=data;
@@ -4315,7 +4343,7 @@ function editorPreviewScale(width,height) {
   return Math.min(1, 2048/Math.max(width,height), Math.sqrt(2500000/(width*height)));
 }
 function colorPixels(data, light, temperature, saturation) {
-  const exposure=2**(light/100), warmth=temperature*0.0025, chroma=1+saturation/100;
+  const exposure=2**Math.max(-32,Math.min(32,light/100)), warmth=temperature*0.0025, chroma=1+saturation/100;
   for(let i=0;i<data.length;i+=4){
     if (!data[i+3]) continue;
     const r=data[i]*exposure*(1+warmth), g=data[i+1]*exposure, b=data[i+2]*exposure*(1-warmth);
@@ -4888,17 +4916,18 @@ for (const workerScript of diagnosticResult.querySelectorAll('script')) editor.a
 editor.prepend(header,workspaceBody,footer);
 editor.classList.add('agarsito-editor');
 const sliderLockKey='agarsito-slider-lock-v1';
-const editorSliders=editor.querySelectorAll('input[type="range"]');
+const editorSliders=()=>editor.querySelectorAll('input[type="range"]');
 function setSliderLock(locked) {
-  if (locked && [...editorSliders].includes(document.activeElement)) lockSliders.focus();
+  if (locked && [...editorSliders()].includes(document.activeElement)) lockSliders.focus();
   editor.toggleAttribute('data-sliders-locked',locked);
   lockSliders.setAttribute('aria-pressed',String(locked));
   lockSliders.textContent=locked ? 'Barras bloqueadas' : 'Bloquear barras';
-  for (const slider of editorSliders) slider.toggleAttribute('inert',locked);
+  for (const slider of editorSliders()) slider.toggleAttribute('inert',locked);
 }
 let slidersLocked=false;
 try { slidersLocked=localStorage.getItem(sliderLockKey)==='1'; } catch {}
 setSliderLock(slidersLocked);
+new MutationObserver(()=>{if(slidersLocked)for(const slider of editorSliders())slider.toggleAttribute('inert',true);}).observe(editor,{childList:true,subtree:true});
 lockSliders.onclick=()=>{
   slidersLocked=!slidersLocked;
   setSliderLock(slidersLocked);
@@ -5013,6 +5042,7 @@ function latestWork() {
     version:2,photo:workingPhoto,cutout:cutoutBlob,cutoutActive:savedCutoutActive,tab:workspaceTab,
     previousCutout,composedResult,compositeBlob,meshResult,meshPreviewBlob,standaloneEdge,
     frame:frameImage ? {source:frameSources.indexOf(frameImage),values:frameControls.map(control=>control.value),fill:frameFill?.image} : undefined,
+    sliderStates:snapshotSliderStates(),
     colors:colorSliders.map(slider=>slider.value),showColor:compareColor.checked,backgroundColorIsolated:!!backgroundColorEdit,
     restoration:restoreDraftData ? {...restoreDraftData,showImproved:compareRestoration.checked,strength:restoreStrength.value} : undefined,
     catalogBackground:catalogBackground.value,catalogMesh:catalogMesh.value,background:background.files[0] || draftBackground,
@@ -5037,7 +5067,7 @@ function historyKey(draft) {
     ...[draft.photo,draft.cutout,draft.composedResult,draft.meshResult,draft.background].map(historyBlobKey),
     !!draft.cutoutActive,!!draft.backgroundColorIsolated,
     frameChanged ? [frame.source,frame.values,historyBlobKey(frame.fill)] : null,
-    draft.colors,
+    draft.colors,draft.sliderStates,
     restoration ? [historyBlobKey(restoration.data.png),restoration.strength,restoration.variant] : null,
     draft.strokes,draft.eraseStrokes
   ]);
@@ -5106,6 +5136,7 @@ redoWorkspace.onclick=()=>moveWorkspaceHistory(true);
 
 function saveLatestWork(skipHistory=false) {
   clearTimeout(autosaveTimer);
+  if(activeRangeGesture && skipHistory!==true)return;
   if (!workingPhoto || restoringDraft || editorBusy) return;
   if(skipHistory!==true) scheduleHistoryRecord();
   editCheckpoint(latestWork()).then(()=>{
@@ -5120,7 +5151,7 @@ function saveLatestWork(skipHistory=false) {
   });
 }
 function queueAutosave() {
-  if (restoringDraft || !workingPhoto) return;
+  if (restoringDraft || !workingPhoto || activeRangeGesture) return;
   clearTimeout(autosaveTimer);
   autosaveTimer=setTimeout(saveLatestWork,180);
 }
@@ -5128,6 +5159,33 @@ document.addEventListener('visibilitychange',()=>{
   if (document.visibilityState==='hidden') saveLatestWork();
 });
 window.addEventListener('pagehide',saveLatestWork);
+// Capture a single history checkpoint per finished drag, not per intermediate pixel.
+let activeRangeGesture=null;
+let rangeReleaseTimer;
+const isEditorRange=target=>target?.matches?.('input[type="range"]') && editor.contains(target);
+function finishRangeGesture() {
+  clearTimeout(rangeReleaseTimer);
+  if(!activeRangeGesture)return;
+  activeRangeGesture=null;
+  saveLatestWork();
+}
+editor.addEventListener('pointerdown',event=>{
+  if(!isEditorRange(event.target) || event.target.disabled || slidersLocked)return;
+  finishRangeGesture();
+  rememberWorkspaceChange();
+  activeRangeGesture=event.target;
+},true);
+for(const name of ['pointerup','pointercancel'])window.addEventListener(name,()=>{
+  if(activeRangeGesture){clearTimeout(rangeReleaseTimer);rangeReleaseTimer=setTimeout(finishRangeGesture,0);}
+},true);
+editor.addEventListener('keydown',event=>{
+  if(isEditorRange(event.target) && !event.ctrlKey && !event.metaKey && ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(event.key))rememberWorkspaceChange();
+},true);
+editor.addEventListener('change',event=>{
+  if(!isEditorRange(event.target))return;
+  extendSizeRange(event.target);
+  if(activeRangeGesture===event.target){clearTimeout(rangeReleaseTimer);activeRangeGesture=null;}
+},true);
 editor.addEventListener('input',queueAutosave);
 editor.addEventListener('change',saveLatestWork);
 for (const canvas of [guideCanvas,eraseGuide]) canvas.addEventListener('lostpointercapture',saveLatestWork);
@@ -5189,7 +5247,11 @@ async function recoverWork(draft) {
       await openBackgroundColorEdit();
       backgroundColorStatus.textContent='Persona aislada. Ajustá el fondo en Color y después pulsá Volver a unir.';
     }
-    if (draft.colors) colorSliders.forEach((slider,i)=>{slider.value=draft.colors[i] || '0';});
+    if (draft.colors) colorSliders.forEach((slider,i)=>setSliderValue(slider,draft.colors[i] || '0'));
+    restoreSliderStates(draft.sliderStates);
+    if(frameImage)showFramePreview();
+    hairBrushValue.value=hairBrushSize.value+' %';
+    updateRestorationStrength();
     if (typeof draft.showColor==='boolean') compareColor.checked=draft.showColor;
     redrawColors();
     selectWorkspaceTool(workspacePanels.has(draft.tab) ? draft.tab : draft.cutoutActive ? 'cut' : 'frame');
