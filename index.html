@@ -2758,7 +2758,54 @@ async function repairSelection({photo,strokes,mode,fsrcnnUrl,forceCpu=false}) {
   }
 }
 
-self.onmessage = async ({data: {cutout, background, strokes, original, generate, currentComposition, mesh, catalogBackground, standalonePhoto, frameExtension, repair}}) => {
+// Render the same global cover transform into small tiles; never allocate a full-size output canvas.
+async function composeBackgroundBands(subject,backdrop,meshBlob){
+  const {width,height}=subject;
+  const scale=Math.max(width/backdrop.width,height/backdrop.height);
+  const bw=backdrop.width*scale,bh=backdrop.height*scale;
+  const bx=(width-bw)/2,by=(height-bh)/2;
+  const tileWidth=Math.min(2048,width),bandHeight=Math.min(32,height);
+  const canvas=new OffscreenCanvas(tileWidth,bandHeight);
+  const ctx=canvas.getContext('2d',{alpha:false,willReadFrequently:true});
+  let encoder,meshEncoder,overlay,finished=false,meshFinished=false;
+  try{
+    encoder=createBandPng(width,height);
+    if(meshBlob){overlay=await createImageBitmap(meshBlob);meshEncoder=createBandPng(width,height);}
+    self.postMessage({progress:'Colocando fondo por bloques · 0 %'});
+    for(let top=0;top<height;top+=bandHeight){
+      const rows=Math.min(bandHeight,height-top);
+      const band=new Uint8Array(width*rows*4);
+      const meshBand=meshEncoder?new Uint8Array(band.length):null;
+      for(let left=0;left<width;left+=tileWidth){
+        const cols=Math.min(tileWidth,width-left);
+        ctx.imageSmoothingQuality='high';
+        ctx.fillStyle='#fff';ctx.fillRect(0,0,tileWidth,bandHeight);
+        ctx.drawImage(backdrop,bx-left,by-top,bw,bh);
+        ctx.drawImage(subject,left,top,cols,rows,0,0,cols,rows);
+        const pixels=ctx.getImageData(0,0,cols,rows).data,stride=cols*4;
+        for(let y=0;y<rows;y++)band.set(pixels.subarray(y*stride,(y+1)*stride),(y*width+left)*4);
+        if(meshEncoder){
+          ctx.drawImage(overlay,-left,-top,width,height);
+          const data=ctx.getImageData(0,0,cols,rows).data;
+          for(let y=0;y<rows;y++)meshBand.set(data.subarray(y*stride,(y+1)*stride),(y*width+left)*4);
+        }
+      }
+      await encoder.write(band,rows);
+      if(meshEncoder)await meshEncoder.write(meshBand,rows);
+      self.postMessage({progress:'Colocando fondo por bloques · '+Math.round(100*(top+rows)/height)+' %'});
+    }
+    const {png:cleanImage}=await encoder.finish();finished=true;
+    let image=cleanImage;
+    if(meshEncoder){image=(await meshEncoder.finish()).png;meshFinished=true;}
+    return {image,cleanImage,integrated:false,generated:false,byBlocks:true,width,height};
+  }finally{
+    if(!finished)await encoder?.abort();
+    if(!meshFinished)await meshEncoder?.abort();
+    overlay?.close();canvas.width=canvas.height=1;
+  }
+}
+
+self.onmessage = async ({data: {cutout, background, strokes=[], original, generate, currentComposition, mesh, catalogBackground, standalonePhoto, frameExtension, repair}}) => {
   let subject, backdrop, originalPhoto, current;
   try {
     if (repair) {
@@ -2784,11 +2831,17 @@ self.onmessage = async ({data: {cutout, background, strokes, original, generate,
     }
     subject = await createImageBitmap(cutout);
     backdrop = await createImageBitmap(background);
-    if ((!catalogBackground && backdrop.width * backdrop.height > 16000000) || Math.max(backdrop.width, backdrop.height) > 8192) {
-      throw new Error('El fondo supera los 16 megapíxeles o los 8192 píxeles por lado.');
-    }
     const {width, height} = subject;
-    if (width*height>16000000 || Math.max(width,height)>8192) throw Error('La foto supera el tamaño admitido para colocar un fondo.');
+    if (backdrop.width*backdrop.height>64000000 || Math.max(backdrop.width,backdrop.height)>16384) {
+      throw Error('El archivo de fondo supera 64 megapíxeles o 16384 px por lado.');
+    }
+    if (width*height>64000000 || Math.max(width,height)>16384) throw Error('La foto supera 64 megapíxeles o 16384 px por lado para colocar un fondo.');
+    const large=width*height>4000000 || Math.max(width,height)>4096 || backdrop.width*backdrop.height>16000000 || Math.max(backdrop.width,backdrop.height)>8192;
+    if(large && !strokes.length && !currentComposition && !generate){
+      self.postMessage(await composeBackgroundBands(subject,backdrop,mesh));
+      return;
+    }
+    if(width*height>16000000 || Math.max(width,height)>8192)throw Error('El fondo se puede colocar por bloques, pero la integración avanzada del cabello todavía admite hasta 16 megapíxeles y 8192 px por lado.');
     const canvas = new OffscreenCanvas(width, height);
     const ctx = canvas.getContext('2d', {alpha: false});
     ctx.fillStyle = '#fff';
@@ -4020,18 +4073,21 @@ const transparencyByPhoto = new WeakMap();
 async function photoHasTransparency(photo) {
   const bitmap=await createImageBitmap(photo);
   try {
-    if (bitmap.width*bitmap.height>16000000 || Math.max(bitmap.width,bitmap.height)>8192) {
-      throw Error('La foto supera el tamaño admitido para colocar un fondo.');
+    if (bitmap.width*bitmap.height>64000000 || Math.max(bitmap.width,bitmap.height)>16384) {
+      throw Error('La foto supera 64 megapíxeles o 16384 px por lado para colocar un fondo.');
     }
-    const maxRows=Math.min(64,bitmap.height);
-    const canvas=new OffscreenCanvas(bitmap.width,maxRows);
+    const maxRows=Math.min(64,bitmap.height),maxCols=Math.min(2048,bitmap.width);
+    const canvas=new OffscreenCanvas(maxCols,maxRows);
     const ctx=canvas.getContext('2d',{willReadFrequently:true});
     for(let y=0;y<bitmap.height;y+=maxRows) {
       const rows=Math.min(maxRows,bitmap.height-y);
-      ctx.clearRect(0,0,bitmap.width,rows);
-      ctx.drawImage(bitmap,0,y,bitmap.width,rows,0,0,bitmap.width,rows);
-      const {data}=ctx.getImageData(0,0,bitmap.width,rows);
-      for(let i=3;i<data.length;i+=4) if (data[i]<250) return true;
+      for(let x=0;x<bitmap.width;x+=maxCols){
+        const cols=Math.min(maxCols,bitmap.width-x);
+        ctx.clearRect(0,0,maxCols,maxRows);
+        ctx.drawImage(bitmap,x,y,cols,rows,0,0,cols,rows);
+        const {data}=ctx.getImageData(0,0,cols,rows);
+        for(let i=3;i<data.length;i+=4)if(data[i]<250)return true;
+      }
     }
     return false;
   } finally {
@@ -4045,7 +4101,7 @@ function backgroundSubject() {
 
 function refreshComposeControls() {
   const file=background.files[0] || draftBackground;
-  const selected=catalogBackground.value.trim() || (file && file.size<=20000000);
+  const selected=catalogBackground.value.trim() || (file && file.size<=64000000);
   composeButton.disabled=editorBusy || !backgroundSubject() || !selected;
   const alpha=transparencyByPhoto.get(workingPhoto);
   if (cutoutBlob || !workingPhoto) backgroundSource.textContent='';
@@ -4098,7 +4154,7 @@ background.onchange = () => {
   if (background.files[0]) catalogBackground.value = '';
   clearComposite();
   busy(false);
-  if (background.files[0]?.size > 20000000) composeStatus.textContent = 'El fondo supera los 20 MB.';
+  if (background.files[0]?.size > 64000000) composeStatus.textContent = 'El archivo de fondo supera los 64 MB.';
 };
 catalogBackground.oninput = () => {
   clearComposite();
@@ -4188,7 +4244,9 @@ async function composeBackground(selectedStrokes, generate = false, currentCompo
   const code = modelWorkerCode('compose-worker');
   const url = URL.createObjectURL(new Blob([code], {type: 'text/javascript'}));
   let worker, timeout;
-  const finish = ({image, cleanImage, error, integrated, generated}) => {
+  let finished=false;
+  const finish = ({image, cleanImage, error, integrated, generated,byBlocks,width,height}) => {
+    if(finished)return;finished=true;
     worker?.terminate();
     clearTimeout(timeout);
     URL.revokeObjectURL(url);
@@ -4201,18 +4259,22 @@ async function composeBackground(selectedStrokes, generate = false, currentCompo
     }
     showComposition(image,cleanImage);
     saveLatestWork();
-    composeStatus.textContent = generated ? 'Borde reconstruido con MI-GAN.' : generate ? 'La IA no produjo un cambio visible en el borde marcado. Para restos opacos, usá Quitar restos del fondo.' : integrated ? 'Unión del cabello suavizada sobre la composición actual.' : selectedStrokes.length ? 'Marcá una zona donde el cabello toque el fondo.' : 'Fondo aplicado. Ya podés marcar el cabello.';
+    composeStatus.textContent = generated ? 'Borde reconstruido con MI-GAN.' : generate ? 'La IA no produjo un cambio visible en el borde marcado. Para restos opacos, usá Quitar restos del fondo.' : integrated ? 'Unión del cabello suavizada sobre la composición actual.' : selectedStrokes.length ? 'Marcá una zona donde el cabello toque el fondo.' : byBlocks ? 'Fondo aplicado por bloques: '+width+' × '+height+' px. Resolución conservada.' : 'Fondo aplicado. Ya podés marcar el cabello.';
   };
   try {
     const number = standaloneEdge ? '' : catalogBackground.value.trim();
     const backdrop = standaloneEdge ? undefined : number ? await catalogAsset('fondos', number) : (background.files[0] || draftBackground);
     worker = new Worker(url);
+    const restartTimeout=()=>{
+      clearTimeout(timeout);
+      timeout=setTimeout(()=>finish({error:'La composición dejó de avanzar. Probá cerrar otras pestañas.'}),generate?150000:120000);
+    };
     worker.onmessage = ({data}) => {
-      if (data.progress) composeStatus.textContent = data.progress;
+      if (data.progress){composeStatus.textContent=data.progress;restartTimeout();}
       else finish(data);
     };
     worker.onerror = () => finish({error: 'El navegador interrumpió la composición.'});
-    timeout = setTimeout(() => finish({error: 'La composición superó el tiempo límite.'}), generate ? 150000 : 45000);
+    restartTimeout();
     worker.postMessage({cutout: backgroundSubject(), background: backdrop, catalogBackground: !!number, strokes: selectedStrokes, original: currentComposition ? undefined : workingPhoto, generate, currentComposition, standalonePhoto: standaloneEdge ? activeEditingBlob() : undefined});
   } catch (error) {
     finish({error: error.message});
@@ -5215,7 +5277,14 @@ function meshVisibleAnchor(pixels,width,height){
 function modelWorkerCode(id) {
   const helpers=[loadVerifiedModel,meshVisibleAnchor];
   if (id==='restore-worker' || id==='compose-worker') helpers.push(fsrcnnLuma,fsrcnnTile);
-  return 'const photoBase='+JSON.stringify(document.baseURI)+';\n'+helpers.map(helper=>helper.toString()).join('\n')+'\n'+document.getElementById(id).textContent;
+  let shared='';
+  if(id==='compose-worker'){
+    const source=document.getElementById('restore-worker').textContent;
+    const start=source.indexOf('const pngCrcTable='),end=source.indexOf('// Recompress encoded samples directly:');
+    if(start<0 || end<=start)throw Error('No se encontró el codificador PNG por bandas.');
+    shared=source.slice(start,end)+'\n';
+  }
+  return 'const photoBase='+JSON.stringify(document.baseURI)+';\n'+helpers.map(helper=>helper.toString()).join('\n')+'\n'+shared+document.getElementById(id).textContent;
 }
 
 let workspaceTab = 'frame';
