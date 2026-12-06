@@ -109,6 +109,7 @@ main.agarsito-editor {width:min(1440px,100%);max-width:none;height:100dvh;margin
 <input type="range" id="frame-zoom" min="100" max="250" value="100">
 <label for="frame-expand">Ampliar lienzo <output id="frame-expand-value">0 %</output></label>
 <input type="range" id="frame-expand" min="0" max="50" step="1" value="0">
+<p>Si llegás al extremo del zoom o de la ampliación, soltá la barra y volvé a deslizar: el rango aumenta automáticamente.</p>
 <button id="complete-frame" type="button" hidden>Completar fondo rápido</button>
 <p>Relleno rápido: analiza el fondo por filas y columnas, sigue sus variaciones de luz y descarta colores ajenos al tono base. Conserva la foto original.</p>
 <p id="complete-frame-status" role="status"></p>
@@ -1664,6 +1665,7 @@ self.onmessage = async ({data}) => {
 <label>Horizontal <input id="mesh-shift-x" type="range" min="-5" max="5" step="0.01" value="0"></label>
 <label>Vertical <input id="mesh-shift-y" type="range" min="-5" max="5" step="0.01" value="0"></label>
 <label>Tamaño (%) <input id="mesh-size" type="range" min="90" max="110" step="0.01" value="100"></label>
+<p>Al soltar la barra de tamaño en un extremo, el rango se amplía automáticamente.</p>
 </div>
 <button id="apply-mesh" disabled>Aplicar malla</button>
 <p id="mesh-status" role="status"></p>
@@ -3249,7 +3251,7 @@ function showFramePreview() {
   frameX.disabled = frameY.disabled = editorBusy;
   orientation.disabled=editorBusy || format.value==='original';
   for (const slider of [frameX,frameY,frameZoom,frameExpand]) document.querySelector('#'+slider.id+'-value').textContent = slider.value+' %';
-  frameStatus.textContent = 'Foto: '+frameImage.naturalWidth+' × '+frameImage.naturalHeight+' px · Encuadre: '+box.width+' × '+box.height+' px' + (frameFill ? ' · margen completado con IA' : hasMargin ? ' · margen transparente' : '') + '.';
+  frameStatus.textContent = 'Foto: '+frameImage.naturalWidth+' × '+frameImage.naturalHeight+' px · Encuadre: '+box.width+' × '+box.height+' px' + (frameFill ? ' · margen completado con IA' : hasMargin ? ' · margen transparente' : '') + (box.width*box.height > 64000000 || Math.max(box.width,box.height) > 16384 ? ' · supera la resolución de exportación' : '') + '.';
 }
 async function openFraming(source, label, savedValues) {
   const request = ++frameRequest;
@@ -3264,9 +3266,11 @@ async function openFraming(source, label, savedValues) {
     applyFrame.hidden = false;
     orientation.value = source.naturalWidth > source.naturalHeight ? 'landscape' : 'portrait';
     frameX.value = frameY.value = '50';
+    frameZoom.max = '250';
+    frameExpand.max = '50';
     frameZoom.value = '100';
     frameExpand.value = '0';
-    if(savedValues)frameControls.forEach((control,i)=>{if(savedValues[i]!=null)control.value=savedValues[i];});
+    if(savedValues)restoreFrameControls(savedValues);
     document.querySelector('#frame-source').textContent = label;
     framing.hidden = false;
     showFramePreview();
@@ -3284,11 +3288,37 @@ function closeFraming() {
   framePreview.width = framePreview.height = 1;
 }
 const frameControls=[format,orientation,frameX,frameY,frameZoom,frameExpand];
+// Keep the normal precision, but grow the range when a user reaches an end.
+function extendSizeRange(input, allowSmaller = false) {
+  const value = Number(input.value), max = Number(input.max), min = Number(input.min);
+  if (value >= max && max < Number.MAX_SAFE_INTEGER) {
+    input.max = String(Math.min(Number.MAX_SAFE_INTEGER, Math.ceil(max * 2)));
+  }
+  if (allowSmaller && value <= min && min > Number(input.step)) {
+    input.min = String(Math.max(Number(input.step), Math.floor(min / 2 / Number(input.step)) * Number(input.step)));
+  }
+  input.value = String(value);
+}
+function restoreFrameControls(values) {
+  frameControls.forEach((control,i) => {
+    if (values[i] == null) return;
+    if (control === frameZoom || control === frameExpand) {
+      const value = Number(values[i]);
+      if (!Number.isFinite(value) || value < Number(control.min)) return;
+      while (value >= Number(control.max) && Number(control.max) < Number.MAX_SAFE_INTEGER) {
+        control.max = String(Math.min(Number.MAX_SAFE_INTEGER, Number(control.max) * 2));
+      }
+      control.value = String(value);
+    } else control.value = values[i];
+  });
+}
 for (const control of frameControls) control.oninput=showFramePreview;
+for (const control of [frameZoom,frameExpand]) control.addEventListener('change',()=>extendSizeRange(control));
 frameOriginal.onclick = () => openFraming(before, 'Ajustá el encuadre de la foto activa.');
 frameCutout.onclick = () => openFraming(after, 'Encuadrá la silueta antes de elegir el fondo.');
 frameComposite.onclick = () => openFraming(composite, 'Foto con fondo');
 async function framedPng(source, box) {
+  if (box.width*box.height > 64000000 || Math.max(box.width,box.height) > 16384) throw Error('El encuadre supera la resolución de exportación (64 MP o 16384 px por lado). Reducí la ampliación o aumentá el zoom.');
   const canvas = new OffscreenCanvas(box.width, box.height);
   canvas.getContext('2d').drawImage(source,-box.x,-box.y);
   return await canvas.convertToBlob({type:'image/png'});
@@ -3422,8 +3452,8 @@ saveFrame.onclick = async () => {
     link.download = name;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
-  } catch {
-    frameStatus.textContent = 'No se pudo exportar el encuadre.';
+  } catch (error) {
+    frameStatus.textContent = error.message || 'No se pudo exportar el encuadre.';
   } finally {
     saveFrame.disabled = false;
   }
@@ -3581,10 +3611,11 @@ function setMeshTransformState(value){
  const values=[Number(value?.x ?? 0)*100,Number(value?.y ?? 0)*100,Number(value?.scale ?? 1)*100];
  const defaults=[[-5,5],[-5,5],[90,110]];
  meshTransformInputs.forEach((input,i)=>{
-  const percent=Number.isFinite(values[i])?Number(values[i].toFixed(2)):(i===2?100:0);
+  const percent=Number.isFinite(values[i])?(i===2?Math.max(0.01,Number(values[i].toFixed(2))):Number(values[i].toFixed(2))):(i===2?100:0);
   // Old saved transforms can be outside the new precision range. Never let
   // range input clamping silently replace their position or size.
   input.min=String(Math.min(defaults[i][0],percent));input.max=String(Math.max(defaults[i][1],percent));input.value=String(percent);
+  if(i===2)extendSizeRange(input,true);
  });
  meshTransformState={x:Number(meshTransformInputs[0].value)/100,y:Number(meshTransformInputs[1].value)/100,scale:Number(meshTransformInputs[2].value)/100};
 }
@@ -3604,6 +3635,7 @@ function updateMeshPlacement(changedInput){
 }
 meshAdjust.onchange=()=>{const applied=!!meshResult;updateMeshPlacement();if(applied && !separateMeshLayer && !editorBusy)meshButton.onclick();};
 meshTransformInputs.forEach(input=>input.oninput=()=>updateMeshPlacement(input));
+meshTransformInputs[2].addEventListener('change',()=>extendSizeRange(meshTransformInputs[2],true));
 const meshFile=document.querySelector('#mesh-file');
 meshFile.onchange=()=>{setMeshTransformState();clearMesh();refreshMeshControls();};
 let catalog;
