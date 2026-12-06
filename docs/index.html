@@ -1110,6 +1110,42 @@ async function runFsrcnn(image,adapter,modelUrl,started,large) {
   }
 }
 
+function scaleFrameBox(box,sourceWidth,sourceHeight,targetWidth,targetHeight){
+ const sx=targetWidth/sourceWidth,sy=targetHeight/sourceHeight;
+ const x=Math.round(box.x*sx),y=Math.round(box.y*sy);
+ return {x,y,width:Math.max(1,Math.round((box.x+box.width)*sx)-x),height:Math.max(1,Math.round((box.y+box.height)*sy)-y)};
+}
+async function resizeToSavedResolution({photo,width,height,cropOnly=false,sourceBox,frameSourceSize}){
+ const image=await createImageBitmap(photo);let encoder,finished=false;
+ try{
+  if(sourceBox && frameSourceSize){
+    sourceBox=scaleFrameBox(sourceBox,frameSourceSize.width,frameSourceSize.height,image.width,image.height);
+    width=sourceBox.width;height=sourceBox.height;
+  }
+  if(!Number.isInteger(width) || !Number.isInteger(height) || width<1 || height<1 || width*height>64000000 || Math.max(width,height)>16384)throw Error('La resolución solicitada supera los límites del editor.');
+  if((!sourceBox || (sourceBox.x===0 && sourceBox.y===0)) && image.width===width && image.height===height)return {png:photo,width,height};
+  encoder=createBandPng(width,height);
+  const tileWidth=Math.min(2048,width),bandHeight=32;
+  const canvas=new OffscreenCanvas(tileWidth,bandHeight),ctx=canvas.getContext('2d',{willReadFrequently:true});
+  ctx.imageSmoothingEnabled=!cropOnly;ctx.imageSmoothingQuality='high';
+  const offsetX=sourceBox?-sourceBox.x:Math.floor((width-image.width)/2),offsetY=sourceBox?-sourceBox.y:Math.floor((height-image.height)/2);
+  for(let top=0;top<height;top+=bandHeight){
+   const rows=Math.min(bandHeight,height-top),band=new Uint8Array(width*rows*4);
+   for(let left=0;left<width;left+=tileWidth){
+    const cols=Math.min(tileWidth,width-left);ctx.clearRect(0,0,tileWidth,bandHeight);
+    // One global transform shared by every tile keeps interpolation continuous.
+    if(cropOnly)ctx.drawImage(image,offsetX-left,offsetY-top);
+    else ctx.drawImage(image,-left,-top,width,height);
+    const pixels=ctx.getImageData(0,0,cols,rows).data;
+    for(let y=0;y<rows;y++)band.set(pixels.subarray(y*cols*4,(y+1)*cols*4),(y*width+left)*4);
+   }
+   await encoder.write(band,rows);
+  }
+  const result=await encoder.finish();finished=true;return {...result,width,height};
+ }finally{if(!finished)await encoder?.abort();image.close();}
+}
+
+
 async function applyMeshAtOriginalSize({photo,overlay}) {
   const image=await createImageBitmap(photo);
   let mesh,encoder,finished=false;
@@ -1164,6 +1200,10 @@ self.onmessage = async ({data}) => {
   if (data.hybridCpuTask) return runHybridCpu(data);
   if(data.losslessPng){
     try{self.postMessage({png:await optimizeLosslessPng(data.losslessPng)});}catch(error){self.postMessage({error:error.message});}
+    return;
+  }
+  if(data.resizeJob){
+    try{self.postMessage(await resizeToSavedResolution(data.resizeJob));}catch(error){self.postMessage({error:error.message});}
     return;
   }
   if (data.meshJob) {
@@ -3711,16 +3751,42 @@ catalogMesh.oninput = () => {
   clearMesh();
   refreshMeshControls();
 };
+// A mesh is designed for the final visible canvas, not for the uncropped source.
+// Materialize the chosen frame once, before drawing the overlay (including transparent margins).
+async function prepareMeshBase(source){
+  if(!frameImage || framing.hidden)return {photo:source.blob,framed:false};
+  const box=currentFrame();
+  const frameSourceSize={width:frameImage.naturalWidth,height:frameImage.naturalHeight};
+  const matchingSource=(frameImage===before && source.blob===workingPhoto) || (frameImage===after && source.blob===cutoutBlob) || (frameImage===composite && source.blob===compositeBlob);
+  const photo=frameFill && matchingSource ? frameFill.image : await exportFramePixels(source.blob,box,frameSourceSize);
+  return {photo,framed:true};
+}
+function commitMeshBase(base,force=false){
+  if(!base.framed && (!force || base.photo===workingPhoto))return;
+  const previous=restoringDraft;restoringDraft=true;
+  try{
+    if(base.photo!==workingPhoto || compositeBlob || cutoutBlob) setWorkingPhoto(base.photo,'Foto base de la malla',true);
+    else closeFraming();
+    if(base.framed){
+      // The previous crop is now part of the base. Do not apply it a second time.
+      format.value='original';
+      frameX.min=frameY.min='0';frameX.max=frameY.max='100';frameX.value=frameY.value='50';
+      frameSize.min='-150';frameSize.max='150';frameSize.value='0';
+    }
+  }finally{restoringDraft=previous;busy(true);}
+}
 meshButton.onclick = async () => {
   if (meshButton.disabled || editorBusy) return;
   const source = meshSource();
   const number = catalogMesh.value.trim();
+  rememberWorkspaceChange();
   clearMesh();
   busy(true);
   meshStatus.textContent = 'Aplicando malla a resolución completa…';
   let worker,url,timeout;
   try {
     const overlay=await catalogAsset('mallas',number);
+    const base=await prepareMeshBase(source);
     url=URL.createObjectURL(new Blob([modelWorkerCode('restore-worker')],{type:'text/javascript'}));
     worker=new Worker(url,{type:'module'});
     const {png,preview,width,height}=await new Promise((resolve,reject)=>{
@@ -3737,8 +3803,9 @@ meshButton.onclick = async () => {
       };
       worker.onerror=()=>reject(Error('El navegador interrumpió la aplicación de la malla.'));
       watch();
-      worker.postMessage({meshJob:{photo:source.blob,overlay}});
+      worker.postMessage({meshJob:{photo:base.photo,overlay}});
     });
+    commitMeshBase(base);
     showMesh(png,preview);
     meshStatus.textContent='Malla aplicada: '+width+' × '+height+' px.';
   } catch(error) {
@@ -5588,6 +5655,18 @@ saveWorkspace.onclick = async () => {
     syncWorkspaceView();
   }
 };
+async function exportFramePixels(photo,box,frameSourceSize){
+ let worker,url;
+ try{
+  url=URL.createObjectURL(new Blob([modelWorkerCode('restore-worker')],{type:'text/javascript'}));worker=new Worker(url,{type:'module'});
+  const result=await new Promise((resolve,reject)=>{
+   worker.onmessage=({data})=>data.png?resolve(data):reject(Error(data.error || 'No se pudo exportar el encuadre.'));
+   worker.onerror=()=>reject(Error('El navegador interrumpió la exportación.'));
+   worker.postMessage({resizeJob:{photo,width:box.width,height:box.height,cropOnly:true,sourceBox:box,frameSourceSize}});
+  });return result.png;
+ }finally{worker?.terminate();if(url)URL.revokeObjectURL(url);}
+}
+
 exportWorkspace.onclick = async () => {
   if (editorBusy || !workingPhoto) return;
   busy(true);
