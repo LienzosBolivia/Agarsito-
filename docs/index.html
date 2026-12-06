@@ -109,6 +109,7 @@ main.agarsito-editor {width:min(1440px,100%);max-width:none;height:100dvh;margin
 <input type="range" id="frame-zoom" min="100" max="250" value="100">
 <label for="frame-expand">Ampliar lienzo <output id="frame-expand-value">0 %</output></label>
 <input type="range" id="frame-expand" min="0" max="50" step="1" value="0">
+<p>Si llegás al extremo del zoom o de la ampliación, soltá la barra y volvé a deslizar: el rango aumenta automáticamente.</p>
 <button id="complete-frame" type="button" hidden>Completar fondo rápido</button>
 <p>Relleno rápido: analiza el fondo por filas y columnas, sigue sus variaciones de luz y descarta colores ajenos al tono base. Conserva la foto original.</p>
 <p id="complete-frame-status" role="status"></p>
@@ -3104,7 +3105,7 @@ function showFramePreview() {
   frameX.disabled = frameY.disabled = editorBusy;
   orientation.disabled=editorBusy || format.value==='original';
   for (const slider of [frameX,frameY,frameZoom,frameExpand]) document.querySelector('#'+slider.id+'-value').textContent = slider.value+' %';
-  frameStatus.textContent = 'Foto: '+frameImage.naturalWidth+' × '+frameImage.naturalHeight+' px · Encuadre: '+box.width+' × '+box.height+' px' + (frameFill ? ' · margen completado con IA' : hasMargin ? ' · margen transparente' : '') + '.';
+  frameStatus.textContent = 'Foto: '+frameImage.naturalWidth+' × '+frameImage.naturalHeight+' px · Encuadre: '+box.width+' × '+box.height+' px' + (frameFill ? ' · margen completado con IA' : hasMargin ? ' · margen transparente' : '') + (box.width*box.height > 64000000 || Math.max(box.width,box.height) > 16384 ? ' · supera la resolución de exportación' : '') + '.';
 }
 async function openFraming(source, label) {
   const request = ++frameRequest;
@@ -3119,6 +3120,8 @@ async function openFraming(source, label) {
     applyFrame.hidden = false;
     orientation.value = source.naturalWidth > source.naturalHeight ? 'landscape' : 'portrait';
     frameX.value = frameY.value = '50';
+    frameZoom.max = '250';
+    frameExpand.max = '50';
     frameZoom.value = '100';
     frameExpand.value = '0';
     document.querySelector('#frame-source').textContent = label;
@@ -3138,11 +3141,37 @@ function closeFraming() {
   framePreview.width = framePreview.height = 1;
 }
 const frameControls=[format,orientation,frameX,frameY,frameZoom,frameExpand];
+// Keep the normal precision, but grow the range when a user reaches an end.
+function extendSizeRange(input, allowSmaller = false) {
+  const value = Number(input.value), max = Number(input.max), min = Number(input.min);
+  if (value >= max && max < Number.MAX_SAFE_INTEGER) {
+    input.max = String(Math.min(Number.MAX_SAFE_INTEGER, Math.ceil(max * 2)));
+  }
+  if (allowSmaller && value <= min && min > Number(input.step)) {
+    input.min = String(Math.max(Number(input.step), Math.floor(min / 2 / Number(input.step)) * Number(input.step)));
+  }
+  input.value = String(value);
+}
+function restoreFrameControls(values) {
+  frameControls.forEach((control,i) => {
+    if (values[i] == null) return;
+    if (control === frameZoom || control === frameExpand) {
+      const value = Number(values[i]);
+      if (!Number.isFinite(value) || value < Number(control.min)) return;
+      while (value >= Number(control.max) && Number(control.max) < Number.MAX_SAFE_INTEGER) {
+        control.max = String(Math.min(Number.MAX_SAFE_INTEGER, Number(control.max) * 2));
+      }
+      control.value = String(value);
+    } else control.value = values[i];
+  });
+}
 for (const control of frameControls) control.oninput=showFramePreview;
+for (const control of [frameZoom,frameExpand]) control.addEventListener('change',()=>extendSizeRange(control));
 frameOriginal.onclick = () => openFraming(before, 'Ajustá el encuadre de la foto activa.');
 frameCutout.onclick = () => openFraming(after, 'Encuadrá la silueta antes de elegir el fondo.');
 frameComposite.onclick = () => openFraming(composite, 'Foto con fondo');
 async function framedPng(source, box) {
+  if (box.width*box.height > 64000000 || Math.max(box.width,box.height) > 16384) throw Error('El encuadre supera la resolución de exportación (64 MP o 16384 px por lado). Reducí la ampliación o aumentá el zoom.');
   const canvas = new OffscreenCanvas(box.width, box.height);
   canvas.getContext('2d').drawImage(source,-box.x,-box.y);
   return await canvas.convertToBlob({type:'image/png'});
@@ -3276,8 +3305,8 @@ saveFrame.onclick = async () => {
     link.download = name;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
-  } catch {
-    frameStatus.textContent = 'No se pudo exportar el encuadre.';
+  } catch (error) {
+    frameStatus.textContent = error.message || 'No se pudo exportar el encuadre.';
   } finally {
     saveFrame.disabled = false;
   }
@@ -5140,7 +5169,7 @@ async function recoverWork(draft) {
         if (source?.getAttribute('src')) {
           await openFraming(source,'Encuadre recuperado');
           if (frameImage) {
-            frameControls.forEach((control,i)=>{if (draft.frame.values[i]!=null) control.value=draft.frame.values[i];});
+            restoreFrameControls(draft.frame.values);
             showFramePreview();
             if (draft.frame.fill) {
               frameFill={image:draft.frame.fill,bitmap:await createImageBitmap(draft.frame.fill)};
