@@ -105,10 +105,9 @@ main.agarsito-editor {width:min(1440px,100%);max-width:none;height:100dvh;margin
 <input type="range" id="frame-x" min="0" max="100" step="0.5" value="50">
 <label for="frame-y">Posición vertical <output id="frame-y-value">50 %</output></label>
 <input type="range" id="frame-y" min="0" max="100" step="0.5" value="50">
-<label for="frame-zoom">Zoom del encuadre <output id="frame-zoom-value">100 %</output></label>
-<input type="range" id="frame-zoom" min="100" max="250" value="100">
-<label for="frame-expand">Ampliar lienzo <output id="frame-expand-value">0 %</output></label>
-<input type="range" id="frame-expand" min="0" max="50" step="1" value="0">
+<label for="frame-size">Zoom / Ampliación <output id="frame-size-value">Sin ajuste</output></label>
+<input type="range" id="frame-size" min="-150" max="150" step="0.01" value="0" aria-label="Zoom hacia la izquierda, ampliar lienzo hacia la derecha">
+<div style="display:flex;justify-content:space-between;align-items:center;gap:.25rem;font-size:.75rem;margin-bottom:.5rem"><span>← Zoom</span><button id="frame-size-neutral" type="button" style="padding:.25rem .5rem;margin:0;font-size:.75rem">0 · Normal</button><span>Ampliar →</span></div>
 <p>Todas las barras amplían su rango al llegar al extremo y soltarlas (salvo los mínimos físicos). Volvé a deslizar para continuar.</p>
 <button id="complete-frame" type="button" hidden>Completar fondo rápido</button>
 <p>Relleno rápido: analiza el fondo por filas y columnas, sigue sus variaciones de luz y descarta colores ajenos al tono base. Conserva la foto original.</p>
@@ -3182,8 +3181,8 @@ const format = document.querySelector('#print-format');
 const orientation = document.querySelector('#print-orientation');
 const frameX = document.querySelector('#frame-x');
 const frameY = document.querySelector('#frame-y');
-const frameZoom = document.querySelector('#frame-zoom');
-const frameExpand = document.querySelector('#frame-expand');
+const frameSize = document.querySelector('#frame-size');
+const frameSizeNeutral = document.querySelector('#frame-size-neutral');
 const completeFrame = document.querySelector('#complete-frame');
 const completeFrameStatus = document.querySelector('#complete-frame-status');
 const framePreview = document.querySelector('#frame-preview');
@@ -3203,11 +3202,21 @@ function cropBox(width, height, ratioWidth, ratioHeight, x, y, zoom = 1, expand 
     height: cropHeight
   };
 }
+// Signed control: left increases zoom, right increases transparent canvas.
+function frameSizeFactors(value) {
+  return {zoom:1+Math.max(0,-value)/100,expand:Math.max(0,value)/100};
+}
+function legacyFrameSize(zoom,expand) {
+  const ratio=(1+Number(expand)/100)/(Number(zoom)/100);
+  if(!Number.isFinite(ratio) || ratio<=0)return 0;
+  return ratio<1 ? -100*(1/ratio-1) : 100*(ratio-1);
+}
 function currentFrame() {
   let [w,h]=format.value==='original'
     ? [frameImage.naturalWidth,frameImage.naturalHeight] : format.value.split(',').map(Number);
   if (format.value!=='original' && orientation.value==='landscape') [w,h]=[h,w];
-  return cropBox(frameImage.naturalWidth, frameImage.naturalHeight, w, h, Number(frameX.value), Number(frameY.value), Number(frameZoom.value) / 100, Number(frameExpand.value) / 100);
+  const {zoom,expand}=frameSizeFactors(Number(frameSize.value));
+  return cropBox(frameImage.naturalWidth, frameImage.naturalHeight, w, h, Number(frameX.value), Number(frameY.value), zoom, expand);
 }
 function sourceInFrame(source, box) {
   const x = Math.max(0,-box.x), y = Math.max(0,-box.y);
@@ -3250,7 +3259,11 @@ function showFramePreview() {
   completeFrame.disabled = editorBusy || !known.width || !known.height;
   frameX.disabled = frameY.disabled = editorBusy;
   orientation.disabled=editorBusy || format.value==='original';
-  for (const slider of [frameX,frameY,frameZoom,frameExpand]) document.querySelector('#'+slider.id+'-value').textContent = slider.value+' %';
+  for (const slider of [frameX,frameY]) document.querySelector('#'+slider.id+'-value').textContent = slider.value+' %';
+  const size=Number(frameSize.value);
+  const sizeLabel=size<0?'Zoom '+Number((100-size).toFixed(2))+' %':size>0?'Ampliación +'+Number(size.toFixed(2))+' %':'Sin ajuste';
+  document.querySelector('#frame-size-value').textContent=sizeLabel;
+  frameSize.setAttribute('aria-valuetext',sizeLabel);
   frameStatus.textContent = 'Foto: '+frameImage.naturalWidth+' × '+frameImage.naturalHeight+' px · Encuadre: '+box.width+' × '+box.height+' px' + (frameFill ? ' · margen completado con IA' : hasMargin ? ' · margen transparente' : '') + (box.width*box.height > 64000000 || Math.max(box.width,box.height) > 16384 ? ' · supera la resolución de exportación' : '') + '.';
 }
 async function openFraming(source, label, savedValues) {
@@ -3267,10 +3280,7 @@ async function openFraming(source, label, savedValues) {
     orientation.value = source.naturalWidth > source.naturalHeight ? 'landscape' : 'portrait';
     frameX.value = frameY.value = '50';
     frameX.min=frameY.min='0'; frameX.max=frameY.max='100';
-    frameZoom.min='100'; frameZoom.max = '250';
-    frameExpand.min='0'; frameExpand.max = '50';
-    frameZoom.value = '100';
-    frameExpand.value = '0';
+    frameSize.min='-150'; frameSize.max='150'; frameSize.value='0';
     if(savedValues)restoreFrameControls(savedValues);
     document.querySelector('#frame-source').textContent = label;
     framing.hidden = false;
@@ -3288,19 +3298,26 @@ function closeFraming() {
   framing.hidden = true;
   framePreview.width = framePreview.height = 1;
 }
-const frameControls=[format,orientation,frameX,frameY,frameZoom,frameExpand];
+const frameControls=[format,orientation,frameX,frameY,frameSize];
 // Dynamic bounds are UI state, not a pixel-allocation budget.
 function sliderFloor(input) {
   const step=Number(input.step)||1;
-  if (['frame-x','frame-y','mesh-shift-x','mesh-shift-y','edit-light','edit-temp'].includes(input.id)) return -Number.MAX_SAFE_INTEGER;
+  if (['frame-size','frame-x','frame-y','mesh-shift-x','mesh-shift-y','edit-light','edit-temp'].includes(input.id)) return -Number.MAX_SAFE_INTEGER;
   if (input.id==='edit-sat') return -100; // zero chroma is the meaningful lower bound
-  if (['frame-expand','restore-strength'].includes(input.id)) return 0;
+  if (input.id==='restore-strength') return 0;
   return step;
 }
 function extendSizeRange(input) {
   const value=Number(input.value), min=Number(input.min), max=Number(input.max), step=Number(input.step)||1;
   const floor=sliderFloor(input), limit=Number.MAX_SAFE_INTEGER;
   const round=n=>Number(n.toFixed(8));
+  if(input.id==='frame-size'){
+    // Expand symmetrically to keep the neutral point at the physical center.
+    const extent=Math.max(Math.abs(min),Math.abs(max),Math.abs(value),150);
+    const next=Math.min(limit, (value<=min || value>=max) ? extent*2 : extent);
+    input.min=String(-next);input.max=String(next);input.value=String(value);
+    return;
+  }
   const span=Math.max(step,max-min);
   if(value>=max && max<limit) input.max=String(round(Math.min(limit,max+Math.max(span,Math.abs(max)))));
   if(value<=min && min>floor) {
@@ -3319,6 +3336,8 @@ function setSliderValue(input, raw) {
   extendSizeRange(input);
 }
 function restoreFrameControls(values) {
+  // Older saved projects contained independent zoom and expansion values.
+  if(values.length>=6)values=[...values.slice(0,4),legacyFrameSize(values[4],values[5])];
   frameControls.forEach((control,i)=>{
     if(values[i]==null)return;
     if(control.type==='range')setSliderValue(control,values[i]);
@@ -3342,6 +3361,11 @@ function restoreSliderStates(states) {
   }
 }
 for (const control of frameControls) control.oninput=showFramePreview;
+frameSizeNeutral.onclick=()=>{
+  if(!frameImage || editorBusy || slidersLocked || Number(frameSize.value)===0)return;
+  rememberWorkspaceChange();
+  frameSize.value='0';showFramePreview();saveLatestWork();
+};
 frameOriginal.onclick = () => openFraming(before, 'Ajustá el encuadre de la foto activa.');
 frameCutout.onclick = () => openFraming(after, 'Encuadrá la silueta antes de elegir el fondo.');
 frameComposite.onclick = () => openFraming(composite, 'Foto con fondo');
@@ -4671,7 +4695,7 @@ function busy(value) {
   openOriginalEdge.disabled = value;
   applyFrame.disabled = frameOriginal.disabled = frameCutout.disabled = frameComposite.disabled = value;
   saveFrame.disabled = value;
-  format.disabled = frameZoom.disabled = frameExpand.disabled = value;
+  format.disabled = frameSize.disabled = frameSizeNeutral.disabled = value;
   orientation.disabled=value || format.value==='original';
   completeFrame.disabled = value;
   if (value) frameX.disabled = frameY.disabled = true;
@@ -5225,6 +5249,7 @@ function setSliderLock(locked) {
   lockSliders.setAttribute('aria-pressed',String(locked));
   lockSliders.textContent=locked ? 'Barras bloqueadas' : 'Bloquear barras';
   for (const slider of editorSliders()) slider.toggleAttribute('inert',locked);
+  frameSizeNeutral.toggleAttribute('inert',locked);
 }
 let slidersLocked=false;
 try { slidersLocked=localStorage.getItem(sliderLockKey)==='1'; } catch {}
@@ -5424,7 +5449,7 @@ function historyBlobKey(blob) {
 }
 function historyKey(draft,includeSelection=true) {
   const {frame,restoration}=draft;
-  const frameChanged=frame && (frame.fill || frame.values.slice(2).join(',')!=='50,50,100,0' ||
+  const frameChanged=frame && (frame.fill || frame.values.slice(2).join(',')!=='50,50,0' ||
     frame.values[0]!=='20,27' || frame.values[1]!=='portrait');
   return JSON.stringify([
     ...[draft.photo,draft.cutout,draft.composedResult,draft.meshResult,draft.background].map(historyBlobKey),
