@@ -120,6 +120,8 @@ main.agarsito-editor {width:min(1440px,100%);max-width:none;height:100dvh;margin
 <div style="display:flex;justify-content:space-between;align-items:center;gap:.25rem;font-size:.75rem;margin-bottom:.5rem"><span>← Zoom</span><button id="frame-size-neutral" type="button" style="padding:.25rem .5rem;margin:0;font-size:.75rem">0 · Normal</button><span>Ampliar →</span></div>
 <p>Todas las barras amplían su rango al llegar al extremo y soltarlas (salvo los mínimos físicos). Volvé a deslizar para continuar.</p>
 <button id="complete-frame" type="button" hidden>Completar fondo rápido</button>
+<button id="complete-transparency" type="button" disabled>Rellenar áreas transparentes</button>
+<p>Rellena transparencias con los tonos del fondo, sin cambiar los píxeles opacos. Después podés usar LaMa.</p>
 <p>Relleno rápido: analiza el fondo por filas y columnas, sigue sus variaciones de luz y descarta colores ajenos al tono base. Conserva la foto original.</p>
 <p id="complete-frame-status" role="status"></p>
 <canvas id="frame-preview" aria-label="Vista previa del encuadre"></canvas>
@@ -2119,11 +2121,33 @@ function pasteFramePatch(ctx,patch,area,from,overlap,horizontal) {
   ctx.drawImage(tile.canvas,area.x,area.y);
 }
 
-async function extendFrame({photo,known}) {
+// Scan native alpha in bands; no downsampling, no full-size RGBA array.
+function transparentBounds(bitmap){
+  const {width,height}=bitmap;
+  const canvas=new OffscreenCanvas(width,Math.min(32,height)),ctx=canvas.getContext('2d',{willReadFrequently:true});
+  let left=width,right=-1,top=height,bottom=-1,holes=0,hasOpaque=false;
+  for(let y=0;y<height;y+=32){
+    const rows=Math.min(32,height-y);
+    ctx.clearRect(0,0,width,canvas.height);ctx.drawImage(bitmap,0,y,width,rows,0,0,width,rows);
+    const pixels=ctx.getImageData(0,0,width,rows).data;
+    for(let row=0;row<rows;row++)for(let x=0;x<width;x++){
+      const a=pixels[(row*width+x)*4+3];if(a<255)holes++;
+      if(a>=250){hasOpaque=true;left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y+row);bottom=Math.max(bottom,y+row);}
+    }
+    self.postMessage({progress:'Detectando transparencias · '+Math.round(100*(y+rows)/height)+' %',stage:'cpu'});
+  }
+  canvas.width=canvas.height=1;
+  if(!holes)return {holes:0};
+  if(!hasOpaque)throw Error('No hay fondo suficientemente opaco para obtener sus tonos. Colocá primero un fondo.');
+  return {holes,known:{x:left,y:top,width:right-left+1,height:bottom-top+1}};
+}
+
+async function extendFrame({photo,known,fillTransparency=false}) {
   const bitmap=await createImageBitmap(photo);
   try {
     const {width,height}=bitmap;
     if(width*height>64000000 || Math.max(width,height)>16384) throw Error('El relleno admite hasta 64 MP y 16384 px por lado.');
+    if(fillTransparency){const detected=transparentBounds(bitmap);if(!detected.holes)return photo;known=detected.known;}
     if(!known || known.width<=0 || known.height<=0 || known.x<0 || known.y<0 ||
       known.x+known.width>width || known.y+known.height>height) throw Error('El encuadre debe incluir parte de la foto.');
     self.postMessage({progress:'Completando el fondo sin descargar modelos…',stage:'cpu'});
@@ -2143,6 +2167,17 @@ async function extendFrame({photo,known}) {
         if(data[at+3]<250) continue;
         const rgb=[data[at],data[at+1],data[at+2]];
         samples.push(rgb);
+        bins[(rgb[0]>>4)*256+(rgb[1]>>4)*16+(rgb[2]>>4)]++;
+      }
+    }
+    if(!samples.length && fillTransparency){
+      const scale=Math.min(1,512/Math.max(width,height));
+      const sw=Math.max(1,Math.round(width*scale)),sh=Math.max(1,Math.round(height*scale));
+      const sample=new OffscreenCanvas(sw,sh).getContext('2d',{willReadFrequently:true});
+      sample.drawImage(bitmap,0,0,sw,sh);
+      const data=sample.getImageData(0,0,sw,sh).data;
+      for(let i=0;i<sw*sh;i++)if(data[i*4+3]>=250){
+        const rgb=[data[i*4],data[i*4+1],data[i*4+2]];samples.push(rgb);
         bins[(rgb[0]>>4)*256+(rgb[1]>>4)*16+(rgb[2]>>4)]++;
       }
     }
@@ -2262,16 +2297,33 @@ async function extendFrame({photo,known}) {
     try{
       for(let row=0;row<height;row+=64){
         const rows=Math.min(64,height-row),patch=ctx.createImageData(width,rows);
+        if(fillTransparency){
+          ctx.clearRect(0,0,width,canvas.height);ctx.drawImage(bitmap,0,row,width,rows,0,0,width,rows);
+          const original=ctx.getImageData(0,0,width,rows);
+          patch.data.set(original.data);
+        }
         for(let j=0;j<rows;j++)for(let i=0;i<width;i++){
           const px=i,py=row+j;
-          if(px>=x && px<x+w && py>=y && py<y+h)continue;
+          const at=(j*width+i)*4;
+          if(fillTransparency && patch.data[at+3]===255)continue;
+          if(!fillTransparency && px>=x && px<x+w && py>=y && py<y+h)continue;
           const source=py<y?top:py>=y+h?bottom:px<x?left:right;
           const pos=py<y||py>=y+h?Math.max(0,Math.min(w-1,px-x)):Math.max(0,Math.min(h-1,py-y));
-          const at=(j*width+i)*4;patch.data[at]=source[pos][0];patch.data[at+1]=source[pos][1];patch.data[at+2]=source[pos][2];patch.data[at+3]=255;
+          let rgb=source[pos];
+          if(fillTransparency && px>=x && px<x+w && py>=y && py<y+h){
+            // Interior gaps: interpolate the same robust perimeter lighting profiles.
+            const u=w>1?(px-x)/(w-1):.5,v=h>1?(py-y)/(h-1):.5;
+            rgb=[0,1,2].map(c=>((1-v)*top[px-x][c]+v*bottom[px-x][c]+(1-u)*left[py-y][c]+u*right[py-y][c])/2);
+          }
+          if(fillTransparency){
+            const alpha=patch.data[at+3]/255;
+            for(let c=0;c<3;c++)patch.data[at+c]=patch.data[at+c]*alpha+rgb[c]*(1-alpha);
+          }else for(let c=0;c<3;c++)patch.data[at+c]=rgb[c];
+          patch.data[at+3]=255;
         }
         ctx.putImageData(patch,0,0);ctx.imageSmoothingEnabled=false;
         const start=Math.max(row,y),end=Math.min(row+rows,y+h);
-        if(end>start)ctx.drawImage(bitmap,x,start,w,end-start,x,start-row,w,end-start);
+        if(!fillTransparency && end>start)ctx.drawImage(bitmap,x,start,w,end-start,x,start-row,w,end-start);
         await encoder.write(ctx.getImageData(0,0,width,rows).data,rows);
         self.postMessage({progress:'Guardando fondo por franjas · '+Math.round(100*(row+rows)/height)+' %',stage:'cpu'});
       }
@@ -3424,6 +3476,7 @@ const frameY = document.querySelector('#frame-y');
 const frameSize = document.querySelector('#frame-size');
 const frameSizeNeutral = document.querySelector('#frame-size-neutral');
 const completeFrame = document.querySelector('#complete-frame');
+const completeTransparency=document.querySelector('#complete-transparency');
 const completeFrameStatus = document.querySelector('#complete-frame-status');
 const framePreview = document.querySelector('#frame-preview');
 const frameStatus = document.querySelector('#frame-status');
@@ -3497,6 +3550,7 @@ function showFramePreview() {
   const hasMargin = known.width !== box.width || known.height !== box.height;
   completeFrame.hidden = !hasMargin;
   completeFrame.disabled = editorBusy || !known.width || !known.height;
+  completeTransparency.disabled=editorBusy || !known.width || !known.height;
   frameX.disabled = frameY.disabled = editorBusy;
   orientation.disabled=editorBusy || format.value==='original';
   for (const slider of [frameX,frameY]) document.querySelector('#'+slider.id+'-value').textContent = slider.value+' %';
@@ -3755,6 +3809,29 @@ async function runRepairJob(key,args,status) {
     return run(true,'WebGPU interrumpida. ');
   }
 }
+
+completeTransparency.onclick=async()=>{
+  if(!frameImage || editorBusy)return;
+  const source=frameImage,request=frameRequest,box=currentFrame();
+  if(box.width*box.height>64000000 || Math.max(box.width,box.height)>16384){
+    completeFrameStatus.textContent='El relleno admite hasta 64 MP y 16384 px por lado.';return;
+  }
+  rememberWorkspaceChange();busy(true);
+  completeFrameStatus.textContent='Detectando áreas transparentes…';
+  try{
+    const photo=frameFill?.image || await framedPng(source,box);
+    const {image}=await runRepairJob('frameExtension',{photo,fillTransparency:true},completeFrameStatus);
+    if(request!==frameRequest || source!==frameImage || JSON.stringify(currentFrame())!==JSON.stringify(box))return;
+    // Commit the opaque full-resolution photo so every following tool sees the fill.
+    setWorkingPhoto(image,'Foto con transparencias rellenadas',true);
+    format.value='original';
+    await openFraming(before,'Transparencias rellenadas');
+    completeFrameStatus.textContent='Transparencias rellenadas. Podés continuar en Fondo y borde y aplicar LaMa sin descargar.';
+    workspaceStatus.textContent='Relleno de transparencias aplicado. La foto está lista para LaMa.';
+    await saveLatestWork();
+  }catch(error){completeFrameStatus.textContent=error.message || String(error);}
+  finally{busy(false);syncWorkspaceView();}
+};
 
 completeFrame.onclick = async () => {
   if (!frameImage || completeFrame.disabled) return;
@@ -5025,6 +5102,7 @@ function busy(value) {
   format.disabled = frameSize.disabled = frameSizeNeutral.disabled = value;
   orientation.disabled=value || format.value==='original';
   completeFrame.disabled = value;
+  completeTransparency.disabled=value || !frameImage;
   if (value) frameX.disabled = frameY.disabled = true;
   else if (frameImage) showFramePreview();
   compareRestoration.disabled = restoreStrength.disabled = value;
