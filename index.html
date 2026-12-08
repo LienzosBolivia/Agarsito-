@@ -2395,7 +2395,7 @@ async function extendFrame({photo,known}) {
   } finally { bitmap.close(); }
 }
 
-async function regenerateEdge(ctx, edge, subject, width, height) {
+async function regenerateEdge(ctx, edge, subject, width, height,onPatch) {
   const {weights, w, h} = edge;
   let left = w, top = h, right = -1, bottom = -1;
   for (let i = 0; i < weights.length; i++) {
@@ -2457,6 +2457,7 @@ async function regenerateEdge(ctx, edge, subject, width, height) {
     }
     if (!changes) return false;
     sample.putImageData(patch, 0, 0);
+    if(onPatch && !subject){onPatch({tile,x0,y0,cropWidth,cropHeight});return true;}
     // Nearest-neighbor keeps the edit inside the selected low-resolution cells.
     const band = new OffscreenCanvas(cropWidth, Math.min(64, cropHeight)).getContext('2d', {willReadFrequently: true});
     band.imageSmoothingEnabled = false;
@@ -2486,6 +2487,28 @@ async function regenerateEdge(ctx, edge, subject, width, height) {
     for (const output of Object.values(outputs || {})) output.dispose();
     await session.release();
   }
+}
+
+// MI-GAN keeps its existing globally sampled mask and inference. Only its final overlay is streamed.
+async function regenerateLargeStandalone(bitmap,strokes){
+  const {width,height}=bitmap;
+  const edge=rasterEdgeStrokes(width,height,strokes);
+  let patch;
+  const generated=await regenerateEdge({canvas:bitmap},edge,null,width,height,p=>{patch=p;});
+  if(!generated || !patch)return null;
+  const encoder=createBandPng(width,height),canvas=new OffscreenCanvas(width,Math.min(64,height));
+  const ctx=canvas.getContext('2d',{willReadFrequently:true});let finished=false;
+  try{
+    for(let top=0;top<height;top+=64){
+      const rows=Math.min(64,height-top);
+      ctx.clearRect(0,0,width,canvas.height);ctx.drawImage(bitmap,0,top,width,rows,0,0,width,rows);
+      ctx.imageSmoothingEnabled=false;
+      ctx.drawImage(patch.tile,patch.x0,patch.y0-top,patch.cropWidth,patch.cropHeight);
+      await encoder.write(ctx.getImageData(0,0,width,rows).data,rows);
+      self.postMessage({progress:'Guardando borde por franjas · '+Math.round(100*(top+rows)/height)+' %'});
+    }
+    const {png}=await encoder.finish();finished=true;return png;
+  }finally{if(!finished)await encoder.abort();canvas.width=canvas.height=1;}
 }
 
 function rasterEdgeStrokes(width, height, strokes) {
@@ -2587,24 +2610,27 @@ function paintRepairMask(ctx,width,height,strokes,sx,sy,tx,ty) {
 function applyBrushPatch(ctx,patch,area,strokes,feather,clipTop=area.y,clipBottom=area.y+area.h) {
   const {width,height}=ctx.canvas;
   const {x,y,w,h}=area;
-  const strip=new OffscreenCanvas(w,Math.min(64,h)).getContext('2d',{willReadFrequently:true});
-  const mask=new OffscreenCanvas(w+2*feather,Math.min(64,h)+2*feather).getContext('2d',{willReadFrequently:true});
+  const tileWidth=Math.min(w,2048);
+  const strip=new OffscreenCanvas(tileWidth,Math.min(64,h)).getContext('2d',{willReadFrequently:true});
+  const mask=new OffscreenCanvas(tileWidth+2*feather,Math.min(64,h)+2*feather).getContext('2d',{willReadFrequently:true});
   strip.imageSmoothingQuality='high';
   for(let top=Math.max(0,clipTop-y);top<Math.min(h,clipBottom-y);top+=64){
     const rows=Math.min(64,h-top,clipBottom-y-top);
+    for(let left=0;left<w;left+=tileWidth){
+    const cols=Math.min(tileWidth,w-left);
     mask.clearRect(0,0,mask.canvas.width,mask.canvas.height);
-    paintRepairMask(mask,width,height,strokes,1,1,feather-x,feather-y-top);
+    paintRepairMask(mask,width,height,strokes,1,1,feather-x-left,feather-y-top);
     const stride=mask.canvas.width*4;
     const weights=mask.getImageData(0,0,mask.canvas.width,rows+2*feather).data;
-    const data=ctx.getImageData(x,y+top,w,rows);
-    strip.clearRect(0,0,w,rows);
-    strip.drawImage(patch,0,-top,w,h);
-    const next=strip.getImageData(0,0,w,rows).data;
-    for(let row=0;row<rows;row++)for(let col=0;col<w;col++){
+    const data=ctx.getImageData(x+left,y+top,cols,rows);
+    strip.clearRect(0,0,tileWidth,rows);
+    strip.drawImage(patch,-left,-top,w,h);
+    const next=strip.getImageData(0,0,cols,rows).data;
+    for(let row=0;row<rows;row++)for(let col=0;col<cols;col++){
       const m=(row+feather)*stride+(col+feather)*4+3;
       let strength=weights[m]/255;
       if(!strength) continue;
-      const i=(row*w+col)*4;
+      const i=(row*cols+col)*4;
       if(!data.data[i+3]) continue;
       if(feather){
         const d=feather*4,v=feather*stride;
@@ -2613,7 +2639,8 @@ function applyBrushPatch(ctx,patch,area,strokes,feather,clipTop=area.y,clipBotto
       }
       for(let c=0;c<3;c++) data.data[i+c]+=strength*(next[i+c]-data.data[i+c]);
     }
-    ctx.putImageData(data,x,y+top);
+    ctx.putImageData(data,x+left,y+top);
+    }
   }
 }
 
@@ -2939,7 +2966,11 @@ self.onmessage = async ({data: {cutout, background, strokes=[], original, genera
     if (standalonePhoto) {
       current = await createImageBitmap(standalonePhoto);
       const {width,height} = current;
-      if (width*height > 16000000 || Math.max(width,height) > 8192) throw Error('La foto supera el tamaño admitido.');
+      if (width*height > 64000000 || Math.max(width,height) > 16384) throw Error('El borde admite hasta 64 MP y 16384 px por lado.');
+      if(width*height>4000000 || Math.max(width,height)>4096){
+        const result=await regenerateLargeStandalone(current,strokes),image=result||standalonePhoto;
+        self.postMessage({image,cleanImage:image,generated:!!result});return;
+      }
       const canvas = new OffscreenCanvas(width,height);
       const ctx = canvas.getContext('2d');
       ctx.drawImage(current,0,0);
@@ -3157,7 +3188,7 @@ function backgroundMatch(data, pixel, subject, f, background, b) {
   return nearBackground * advantage;
 }
 
-function refineEdges(context, guide, prior, side, width, height) {
+async function refineEdges(context, guide, prior, side, width, height,onBand) {
   const foreground = nearestSeeds(prior, side, true);
   const background = nearestSeeds(prior, side, false);
   const subjectColors = localColors(guide, prior, side, true);
@@ -3224,15 +3255,47 @@ function refineEdges(context, guide, prior, side, width, height) {
         data[pixel + 3] *= alpha;
       }
     }
-    context.putImageData(strip, 0, top);
+    if(onBand)await onBand(strip,top);else context.putImageData(strip, 0, top);
   }
+}
+async function exportLargeCutout(bitmap,alphaCanvas,guide,prior,side,fineEdges){
+  const {width,height}=bitmap;
+  const encoder=createBandPng(width,height);
+  const canvas=new OffscreenCanvas(width,Math.min(64,height)),local=canvas.getContext('2d',{willReadFrequently:true});
+  let finished=false;
+  const readBand=(top,rows)=>{
+    local.clearRect(0,0,width,canvas.height);
+    local.drawImage(bitmap,0,top,width,rows,0,0,width,rows);
+    return local.getImageData(0,0,width,rows);
+  };
+  try{
+    if(fineEdges){
+      await refineEdges({getImageData:(x,top,w,rows)=>readBand(top,rows)},guide,prior,side,width,height,async(strip,top)=>{
+        // Preserve the original canvas compositing/rounding before PNG encoding.
+        local.putImageData(strip,0,0);
+        await encoder.write(local.getImageData(0,0,width,strip.height).data,strip.height);
+        self.postMessage({phase:'Afinando borde por franjas · '+Math.round(100*(top+strip.height)/height)+' %'});
+      });
+    }else{
+      for(let top=0;top<height;top+=64){
+        const rows=Math.min(64,height-top);
+        readBand(top,rows);
+        local.globalCompositeOperation='destination-in';local.imageSmoothingQuality='high';
+        local.drawImage(alphaCanvas,0,-top,width,height);
+        local.globalCompositeOperation='source-over';
+        await encoder.write(local.getImageData(0,0,width,rows).data,rows);
+        self.postMessage({phase:'Aplicando máscara por franjas · '+Math.round(100*(top+rows)/height)+' %'});
+      }
+    }
+    const {png}=await encoder.finish();finished=true;return png;
+  }finally{if(!finished)await encoder.abort();canvas.width=canvas.height=1;}
 }
 let session, input, outputs, bitmap, guide;
 try {
   if (photo) {
     bitmap = await createImageBitmap(photo);
-    if (bitmap.width * bitmap.height > 16000000 || Math.max(bitmap.width, bitmap.height) > 8192) {
-      throw new Error('La foto supera 16 megapíxeles o 8192 píxeles por lado.');
+    if (bitmap.width * bitmap.height > 64000000 || Math.max(bitmap.width, bitmap.height) > 16384) {
+      throw new Error('El recorte automático admite hasta 64 MP y 16384 px por lado.');
     }
   }
   const preparation = performance.now();
@@ -3333,6 +3396,9 @@ try {
     input = undefined;
     await session.release();
     session = undefined;
+    if(bitmap.width*bitmap.height>4000000 || Math.max(bitmap.width,bitmap.height)>4096){
+      png=await exportLargeCutout(bitmap,alphaCanvas,guide,prior,side,fineEdges);
+    }else{
     const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
     const context = canvas.getContext('2d', {willReadFrequently: fineEdges});
     context.drawImage(bitmap, 0, 0);
@@ -3340,13 +3406,14 @@ try {
     bitmap = undefined;
     if (fineEdges) {
       if (birefnet) self.postMessage({phase:'Afinando el borde sobre la foto original…'});
-      refineEdges(context, guide, prior, side, canvas.width, canvas.height);
+      await refineEdges(context, guide, prior, side, canvas.width, canvas.height);
     } else {
       context.globalCompositeOperation = 'destination-in';
       context.imageSmoothingQuality = 'high';
       context.drawImage(alphaCanvas, 0, 0, canvas.width, canvas.height);
     }
     png = await canvas.convertToBlob({type: 'image/png'});
+    }
   }
   self.postMessage({ok: true, png, message: (birefnet ? 'BiRefNet Lite '+side+': recorte completado en ' : portrait ? 'MODNet: inferencia completada en ' : 'Inferencia completada en ') + (backend === 'webgpu' ? 'WebGPU' : 'CPU/WASM') + ' en ' + Math.round(elapsed) + ' ms (primera ejecución). Preparación: ' + Math.round(preparationMs) + ' ms.' + warmTime + ' Archivo ONNX verificado: ' + downloadMiB.toFixed(2) + ' MiB.'});
 } catch (error) {
