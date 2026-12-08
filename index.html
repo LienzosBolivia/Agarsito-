@@ -3,6 +3,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Retoque local · Recorte y fondo</title>
+<script>
+// Enable shared-memory WASM on next reload; never interrupt a live edit.
+if(!self.crossOriginIsolated && 'serviceWorker' in navigator && window.isSecureContext){
+  navigator.serviceWorker.getRegistration('./').then(existing=>{
+    if(!existing || existing.active?.scriptURL.endsWith('/lama-isolation-sw.js') || existing.installing?.scriptURL.endsWith('/lama-isolation-sw.js'))
+      return navigator.serviceWorker.register('./lama-isolation-sw.js',{scope:'./'});
+  }).catch(()=>{});
+}
+</script>
+
 <style>
 body{font:1rem system-ui;background:#f5f1e9;color:#222c27;margin:0}
 main{max-width:38rem;margin:12vh auto;padding:1.5rem}
@@ -2698,8 +2708,9 @@ async function repairWithLama(ctx,bitmap,area,strokes,ort,session) {
       }
     }
   }
-  self.postMessage({progress:'LaMa está regenerando la zona marcada…'});
+  lamaPhase('infer',60,'LaMa está regenerando la zona marcada…');
   const canvas=await runLamaPatch(ort,session,sample,mask);
+  lamaPhase('save',90,'Reconstruyendo la imagen a su resolución original…');
   const patch=new OffscreenCanvas(Math.max(1,Math.round(area.w*sx)),Math.max(1,Math.round(area.h*sy))).getContext('2d');
   patch.imageSmoothingQuality='high';
   patch.drawImage(canvas,x+(area.x-crop.x)*sx,y+(area.y-crop.y)*sy,area.w*sx,area.h*sy,
@@ -2707,16 +2718,52 @@ async function repairWithLama(ctx,bitmap,area,strokes,ort,session) {
   applyBrushPatch(ctx,patch.canvas,area,strokes,3);
 }
 
+let lamaSessionPromise,lamaSessionThreads=1;
+function lamaPhase(phase,percent,progress){self.postMessage({progress,stage:'cpu',lamaPhase:phase,percent});}
+async function getLamaCpuSession(){
+  if(lamaSessionPromise){
+    lamaPhase('prepare',50,'LaMa ya está cargado en memoria · '+lamaSessionThreads+' hilo(s)');
+    return lamaSessionPromise;
+  }
+  lamaSessionPromise=(async()=>{
+    const runtime='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
+    lamaPhase('model',5,'Buscando LaMa en la caché…');
+    const report=message=>{
+      const m=message.match(/Descargando\s+(\d+)\s*%/);
+      lamaPhase('model',m?5+20*Math.min(1,Number(m[1])/100):undefined,'LaMa · '+message);
+    };
+    const model=await loadVerifiedModel('https://huggingface.co/HiggityPiggity/lama-onnx-fp16/resolve/feb119a90ac45e7648aa5976559d481a5e9a4a48/lama_fp16w.onnx',
+      'e631637d760e3fa708c059ebc304c66a4867f00ad0891cf4fc0849966a42ecab',report);
+    lamaPhase('runtime',25,'Cargando motor CPU/WASM…');
+    const ort=await import(runtime+'ort.wasm.min.mjs');
+    ort.env.wasm.wasmPaths=runtime;
+    ort.env.wasm.proxy=false;
+    ort.env.wasm.simd=true;
+    const cores=Math.max(1,Number(navigator.hardwareConcurrency)||1);
+    lamaSessionThreads=self.crossOriginIsolated && typeof SharedArrayBuffer!=='undefined'
+      ? Math.max(1,Math.min(4,cores>2?cores-1:cores)) : 1;
+    ort.env.wasm.numThreads=lamaSessionThreads;
+    lamaPhase('session',35,'Inicializando LaMa en CPU · '+lamaSessionThreads+' hilo(s)…');
+    const session=await ort.InferenceSession.create(model,{executionProviders:['wasm']});
+    lamaSessionThreads=ort.env.wasm.numThreads||1;
+    lamaPhase('prepare',50,'LaMa listo · '+lamaSessionThreads+' hilo(s)');
+    return {ort,session};
+  })();
+  try{return await lamaSessionPromise;}catch(error){lamaSessionPromise=undefined;throw error;}
+}
+
 async function runRepairModel(mode,fsrcnnUrl,forceCpu,action) {
-  const lama=mode==='lama';
+  if(mode==='lama'){
+    const {ort,session}=await getLamaCpuSession();
+    const image=await action(ort,session);
+    return {image,backend:'wasm',threads:lamaSessionThreads};
+  }
+  const lama=false;
   const runtime='https://cdn.jsdelivr.net/npm/onnxruntime-web@'+(lama?'1.31.1':'1.22.0')+'/dist/';
   const label=lama ? 'LaMa' : 'FSRCNN';
   self.postMessage({progress:'Buscando '+label+' en el navegador…',stage:'download'});
   const report=progress=>self.postMessage({progress:label+' · '+progress,stage:'download'});
-  const model=lama
-    ? await loadVerifiedModel('https://huggingface.co/HiggityPiggity/lama-onnx-fp16/resolve/feb119a90ac45e7648aa5976559d481a5e9a4a48/lama_fp16w.onnx',
-        'e631637d760e3fa708c059ebc304c66a4867f00ad0891cf4fc0849966a42ecab',report)
-    : await loadVerifiedModel(fsrcnnUrl,'422da1d606efa65c9a2db14d9dc3f641fd4cdd8a71a32ba1204e3dfb7d458bb4',report);
+  const model=await loadVerifiedModel(fsrcnnUrl,'422da1d606efa65c9a2db14d9dc3f641fd4cdd8a71a32ba1204e3dfb7d458bb4',report);
   self.postMessage({progress:'Comprobando el motor para '+label+'…',stage:'gpu'});
   const adapter=forceCpu ? null : await navigator.gpu?.requestAdapter().catch(()=>null);
   const backend=adapter?'webgpu':'wasm';
@@ -2750,7 +2797,8 @@ async function repairSelection({photo,strokes,mode,fsrcnnUrl,forceCpu=false}) {
       ctx.drawImage(bitmap,0,0);
       if(mode==='lama') await repairWithLama(ctx,bitmap,area,strokes,ort,session);
       else await repairDetail(ctx,bitmap,area,strokes,ort,session);
-      self.postMessage({progress:'Guardando el resultado del pincel…',stage:'cpu'});
+      if(mode==='lama')lamaPhase('save',95,'Guardando el resultado PNG…');
+      else self.postMessage({progress:'Guardando el resultado del pincel…',stage:'cpu'});
       return canvas.convertToBlob({type:'image/png'});
     });
   } finally {
@@ -3543,7 +3591,91 @@ async function framedPng(source, box) {
   canvas.getContext('2d').drawImage(source,-box.x,-box.y);
   return await canvas.convertToBlob({type:'image/png'});
 }
+// Dedicated sequential worker; keep the CPU session resident between operations.
+let persistentLamaWorker,persistentLamaUrl,lamaInFlight=false;
+function disposeLamaWorker(){
+  persistentLamaWorker?.terminate();persistentLamaWorker=undefined;
+  if(persistentLamaUrl)URL.revokeObjectURL(persistentLamaUrl);
+  persistentLamaUrl=undefined;
+}
+function getPersistentLamaWorker(){
+  if(persistentLamaWorker)return persistentLamaWorker;
+  persistentLamaUrl=URL.createObjectURL(new Blob([modelWorkerCode('compose-worker')],{type:'text/javascript'}));
+  try{persistentLamaWorker=new Worker(persistentLamaUrl,{type:'module'});}
+  catch(error){disposeLamaWorker();throw error;}
+  return persistentLamaWorker;
+}
+const lamaTimingKey='agarsito-lama-cpu-timing-v1';
+const lamaProgressRanges={model:[5,25],runtime:[25,35],session:[35,50],prepare:[50,60],infer:[60,90],save:[90,99]};
+function readLamaTimings(){try{return JSON.parse(localStorage.getItem(lamaTimingKey)||'{}')||{};}catch{return {};}}
+function runPersistentLama(args,status){
+  if(lamaInFlight)return Promise.reject(Error('LaMa ya está trabajando.'));
+  lamaInFlight=true;
+  const history=readLamaTimings(),samples={};
+  let bar=status.parentElement.querySelector('[data-lama-progress]');
+  if(!bar){
+    bar=document.createElement('progress');bar.dataset.lamaProgress='';
+    bar.max=100;bar.style.cssText='width:100%;height:14px;display:block;margin:.3rem 0';
+    bar.setAttribute('aria-label','Progreso estimado de LaMa');status.after(bar);
+  }
+  bar.style.display='block';bar.value=0;
+  return new Promise((resolve,reject)=>{
+    let worker,timeout,ticker,done=false,phase='start',phaseAt=performance.now(),started=phaseAt;
+    let floor=0,shown=0,message='Abriendo LaMa en CPU…';
+    const phaseNames=Object.keys(lamaProgressRanges);
+    const recordPhase=()=>{if(lamaProgressRanges[phase])samples[phase]=Math.max(.05,(performance.now()-phaseAt)/1000);};
+    const fmt=s=>s>=60?Math.floor(s/60)+' min '+Math.floor(s%60)+' s':Math.ceil(s)+' s';
+    function render(){
+      const elapsed=(performance.now()-phaseAt)/1000,total=(performance.now()-started)/1000;
+      const bounds=lamaProgressRanges[phase],expected=Number(history[phase]);
+      let estimate=floor,remaining=null;
+      if(bounds && expected>0){
+        estimate=Math.max(floor,bounds[0]+(bounds[1]-bounds[0])*Math.min(.92,elapsed/expected));
+        const next=phaseNames.slice(phaseNames.indexOf(phase)+1);
+        if(next.every(p=>Number(history[p])>0))remaining=Math.max(0,expected-elapsed)+next.reduce((n,p)=>n+Number(history[p]),0);
+      }
+      shown=Math.max(shown,Math.min(99,Math.floor(estimate)));bar.value=shown;
+      status.textContent=message+' · '+shown+' % estimado · '+fmt(total)+' transcurridos'+
+        (remaining!==null && remaining>0?' · ~'+fmt(remaining)+' restantes':' · calculando tiempo restante…');
+    }
+    function watch(){
+      clearTimeout(timeout);
+      timeout=setTimeout(()=>finish(Error('LaMa no avanzó durante 10 minutos en esta etapa. Volvé a intentarlo.'),null,true),600000);
+    }
+    function finish(error,result,reset=false){
+      if(done)return;done=true;clearTimeout(timeout);clearInterval(ticker);
+      if(worker){worker.onmessage=worker.onerror=worker.onmessageerror=null;}
+      if(reset)disposeLamaWorker();
+      lamaInFlight=false;
+      if(error){bar.style.display='none';reject(error);return;}
+      recordPhase();
+      for(const [p,t] of Object.entries(samples))history[p]=Number(history[p])>0?.65*history[p]+.35*t:t;
+      try{localStorage.setItem(lamaTimingKey,JSON.stringify(history));}catch{}
+      bar.value=100;status.textContent='LaMa terminado · 100 % · '+fmt((performance.now()-started)/1000);
+      resolve(result);
+    }
+    try{
+      worker=getPersistentLamaWorker();
+      worker.onmessage=({data})=>{
+        if(data.progress){
+          if(data.lamaPhase && data.lamaPhase!==phase){recordPhase();phase=data.lamaPhase;phaseAt=performance.now();}
+          if(Number.isFinite(data.percent))floor=Math.max(floor,data.percent);
+          message=data.progress;watch();render();return;
+        }
+        if(data.image){finish(null,data);return;}
+        finish(Error(data.error||'LaMa no devolvió una imagen.'),null,true);
+      };
+      worker.onerror=event=>finish(Error('El navegador interrumpió LaMa.'+(event.message?' '+event.message:'')),null,true);
+      worker.onmessageerror=()=>finish(Error('No se pudo leer el resultado de LaMa.'),null,true);
+      ticker=setInterval(render,1000);watch();render();
+      worker.postMessage({repair:{...args,forceCpu:true}});
+    }catch(error){finish(error,null,true);}
+  });
+}
+
 async function runRepairJob(key,args,status) {
+  if(key==='repair' && args.mode==='lama')return runPersistentLama(args,status);
+  const lamaBar=status.parentElement.querySelector('[data-lama-progress]');if(lamaBar)lamaBar.style.display='none';
   const run=(forceCpu,fallback)=>new Promise((resolve,reject)=>{
     const url=URL.createObjectURL(new Blob([modelWorkerCode('compose-worker')],{type:'text/javascript'}));
     let worker,timeout,heartbeat,done=false,stage='start',lastMessage='',updated=performance.now();
@@ -4247,12 +4379,12 @@ async function applySelectionRepair(mode) {
   refreshHairControls();
   composeStatus.textContent='Preparando el área marcada…';
   try {
-    const {image,backend}=await runRepairJob('repair',{photo,strokes:selection,mode,
+    const {image,backend,threads}=await runRepairJob('repair',{photo,strokes:selection,mode,
       fsrcnnUrl:new URL('models/fsrcnn-x2.onnx',document.baseURI).href},composeStatus);
     strokes=[];
     showComposition(image,image);
     composeStatus.textContent=(mode==='lama' ? 'Área rellenada con LaMa' : 'Detalle reconstruido con FSRCNN')+
-      ' · '+(backend==='webgpu' ? 'WebGPU' : 'CPU/WASM')+'. Podés guardar o descargar el resultado.';
+      ' · '+(backend==='webgpu' ? 'WebGPU' : 'CPU/WASM')+(mode==='lama'?' · 100 % · '+(threads||1)+' hilo(s)':'')+'. Podés guardar o descargar el resultado.';
   } catch(error) {
     composeStatus.textContent=error.message;
     marking=true;
