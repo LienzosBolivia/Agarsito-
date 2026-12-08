@@ -91,7 +91,7 @@ main.agarsito-editor {width:min(1440px,100%);max-width:none;height:100dvh;margin
 </style>
 <main>
 <h1>Quitar fondo</h1>
-<p>Probá U²-Net con una foto de hasta 20 MB y 16 megapíxeles. El procesamiento se realiza en este navegador.</p>
+<p>La foto puede tener hasta 64 MB; el límite de resolución depende de la herramienta. El procesamiento se realiza en este navegador.</p>
 <label for="photo">Elegí una foto</label>
 <input id="photo" type="file" accept="image/*">
 <button id="frame-original" hidden>Encuadrar foto</button>
@@ -2123,7 +2123,7 @@ async function extendFrame({photo,known}) {
   const bitmap=await createImageBitmap(photo);
   try {
     const {width,height}=bitmap;
-    if(width*height>16000000 || Math.max(width,height)>8192) throw Error('Reducí el lienzo a un máximo de 16 megapíxeles y 8192 px por lado.');
+    if(width*height>64000000 || Math.max(width,height)>16384) throw Error('El relleno admite hasta 64 MP y 16384 px por lado.');
     if(!known || known.width<=0 || known.height<=0 || known.x<0 || known.y<0 ||
       known.x+known.width>width || known.y+known.height>height) throw Error('El encuadre debe incluir parte de la foto.');
     self.postMessage({progress:'Completando el fondo sin descargar modelos…',stage:'cpu'});
@@ -2256,25 +2256,27 @@ async function extendFrame({photo,known}) {
     };
     join(top,0,left,0);join(top,w-1,right,0);
     join(bottom,0,left,h-1);join(bottom,w-1,right,h-1);
-    const canvas=new OffscreenCanvas(width,height), ctx=canvas.getContext('2d');
-    // Write only the new margins in small strips; original pixels remain untouched.
-    for(const area of frameMargins(width,height,known)){
-      for(let row=0;row<area.h;row+=64){
-        const rows=Math.min(64,area.h-row), patch=ctx.createImageData(area.w,rows);
-        for(let j=0;j<rows;j++)for(let i=0;i<area.w;i++){
-          const px=area.x+i,py=area.y+row+j;
+    const encoder=createBandPng(width,height);
+    const canvas=new OffscreenCanvas(width,Math.min(64,height)),ctx=canvas.getContext('2d',{willReadFrequently:true});
+    let finished=false;
+    try{
+      for(let row=0;row<height;row+=64){
+        const rows=Math.min(64,height-row),patch=ctx.createImageData(width,rows);
+        for(let j=0;j<rows;j++)for(let i=0;i<width;i++){
+          const px=i,py=row+j;
+          if(px>=x && px<x+w && py>=y && py<y+h)continue;
           const source=py<y?top:py>=y+h?bottom:px<x?left:right;
           const pos=py<y||py>=y+h?Math.max(0,Math.min(w-1,px-x)):Math.max(0,Math.min(h-1,py-y));
-          const at=(j*area.w+i)*4;
-          patch.data.set([...source[pos],255],at);
+          const at=(j*width+i)*4;patch.data[at]=source[pos][0];patch.data[at+1]=source[pos][1];patch.data[at+2]=source[pos][2];patch.data[at+3]=255;
         }
-        ctx.putImageData(patch,area.x,area.y+row);
+        ctx.putImageData(patch,0,0);ctx.imageSmoothingEnabled=false;
+        const start=Math.max(row,y),end=Math.min(row+rows,y+h);
+        if(end>start)ctx.drawImage(bitmap,x,start,w,end-start,x,start-row,w,end-start);
+        await encoder.write(ctx.getImageData(0,0,width,rows).data,rows);
+        self.postMessage({progress:'Guardando fondo por franjas · '+Math.round(100*(row+rows)/height)+' %',stage:'cpu'});
       }
-    }
-    ctx.imageSmoothingEnabled=false;
-    ctx.drawImage(bitmap,x,y,w,h,x,y,w,h);
-    self.postMessage({progress:'Guardando el fondo completado…',stage:'cpu'});
-    return await canvas.convertToBlob({type:'image/png'});
+      const {png}=await encoder.finish();finished=true;return png;
+    }finally{if(!finished)await encoder.abort();canvas.width=canvas.height=1;}
   } finally { bitmap.close(); }
 }
 
@@ -2467,14 +2469,14 @@ function paintRepairMask(ctx,width,height,strokes,sx,sy,tx,ty) {
   ctx.restore();
 }
 
-function applyBrushPatch(ctx,patch,area,strokes,feather) {
+function applyBrushPatch(ctx,patch,area,strokes,feather,clipTop=area.y,clipBottom=area.y+area.h) {
   const {width,height}=ctx.canvas;
   const {x,y,w,h}=area;
   const strip=new OffscreenCanvas(w,Math.min(64,h)).getContext('2d',{willReadFrequently:true});
   const mask=new OffscreenCanvas(w+2*feather,Math.min(64,h)+2*feather).getContext('2d',{willReadFrequently:true});
   strip.imageSmoothingQuality='high';
-  for(let top=0;top<h;top+=64){
-    const rows=Math.min(64,h-top);
+  for(let top=Math.max(0,clipTop-y);top<Math.min(h,clipBottom-y);top+=64){
+    const rows=Math.min(64,h-top,clipBottom-y-top);
     mask.clearRect(0,0,mask.canvas.width,mask.canvas.height);
     paintRepairMask(mask,width,height,strokes,1,1,feather-x,feather-y-top);
     const stride=mask.canvas.width*4;
@@ -2500,7 +2502,7 @@ function applyBrushPatch(ctx,patch,area,strokes,feather) {
   }
 }
 
-async function repairDetail(ctx,bitmap,area,strokes,ort,session) {
+async function repairDetail(ctx,bitmap,area,strokes,ort,session,quiet=false) {
   const {width,height}=bitmap;
   const core=128,halo=6;
   const {x,y,w,h}=area;
@@ -2524,7 +2526,7 @@ async function repairDetail(ctx,bitmap,area,strokes,ort,session) {
       applyBrushPatch(ctx,enlarged.canvas,{x:left,y:top,w:cw,h:ch},strokes,2);
     }
     finished+=cw*ch;
-    self.postMessage({progress:'Reconstruyendo detalle · '+Math.round(finished/(w*h)*100)+' %'});
+    if(!quiet)self.postMessage({progress:'Reconstruyendo detalle · '+Math.round(finished/(w*h)*100)+' %'});
   }
 }
 
@@ -2574,7 +2576,7 @@ async function runLamaPatch(ort,session,ctx,mask) {
   }
 }
 
-async function repairWithLama(ctx,bitmap,area,strokes,ort,session) {
+async function repairWithLama(ctx,bitmap,area,strokes,ort,session,onPatch) {
   const {width,height}=bitmap;
   const crop=lamaContext(area,width,height);
   const {ctx:sample,x,y,w,h,sx,sy}=drawLamaSample(bitmap,crop);
@@ -2600,7 +2602,7 @@ async function repairWithLama(ctx,bitmap,area,strokes,ort,session) {
   patch.imageSmoothingQuality='high';
   patch.drawImage(canvas,x+(area.x-crop.x)*sx,y+(area.y-crop.y)*sy,area.w*sx,area.h*sy,
     0,0,patch.canvas.width,patch.canvas.height);
-  applyBrushPatch(ctx,patch.canvas,area,strokes,3);
+  if(onPatch)onPatch(patch.canvas);else applyBrushPatch(ctx,patch.canvas,area,strokes,3);
 }
 
 let lamaSessionPromise,lamaSessionThreads=1;
@@ -2669,13 +2671,82 @@ async function runRepairModel(mode,fsrcnnUrl,forceCpu,action) {
   } finally { await session?.release(); }
 }
 
+// Only the output is split. LaMa receives exactly the same sample and mask as before.
+async function repairLargeSelection(bitmap,area,strokes,mode,ort,session){
+  const {width,height}=bitmap;
+  let encoder,finished=false,patch;
+  try{
+    encoder=createBandPng(width,height);
+    if(mode==='lama')await repairWithLama(null,bitmap,area,strokes,ort,session,p=>{patch=p;});
+    const canvas=new OffscreenCanvas(width,Math.min(128,height));
+    const local=canvas.getContext('2d',{willReadFrequently:true});
+    for(let top=0;top<height;){
+      // Detail uses the existing 128px grid aligned with the original selection.
+      const bottom=top<area.y?Math.min(area.y,top+128):Math.min(height,top+128,top<area.y+area.h?area.y+area.h:height);
+      const rows=bottom-top;
+      local.clearRect(0,0,width,canvas.height);
+      local.drawImage(bitmap,0,top,width,rows,0,0,width,rows);
+      const context={canvas:{width,height},getImageData:(x,y,w,h)=>local.getImageData(x,y-top,w,h),
+        putImageData:(data,x,y)=>local.putImageData(data,x,y-top)};
+      if(top>=area.y && top<area.y+area.h){
+        if(mode==='lama')applyBrushPatch(context,patch,area,strokes,3,top,bottom);
+        else await repairDetail(context,bitmap,{x:area.x,y:top,w:area.w,h:rows},strokes,ort,session,true);
+      }
+      await encoder.write(local.getImageData(0,0,width,rows).data,rows);
+      top=bottom;
+      const percent=Math.round(100*top/height);
+      if(mode==='lama')lamaPhase('save',90+Math.floor(9*top/height),'Guardando por franjas · '+percent+' %');
+      else self.postMessage({progress:'Reconstruyendo y guardando por franjas · '+percent+' %',stage:'cpu'});
+    }
+    const {png}=await encoder.finish();finished=true;canvas.width=canvas.height=1;return png;
+  }finally{if(!finished)await encoder?.abort();}
+}
+
+// Shared pointwise operations on original-resolution bands.
+async function editPixelsByBands({photo,subject,marks,values,kind}){
+  const image=await createImageBitmap(photo);let matte,encoder,finished=false;
+  try{
+    const {width,height}=image;
+    if(width*height>64000000 || Math.max(width,height)>16384)throw Error('Esta herramienta admite hasta 64 MP y 16384 px por lado.');
+    if(subject){matte=await createImageBitmap(subject);if(matte.width!==width||matte.height!==height)throw Error('Las dimensiones del recorte no coinciden.');}
+    encoder=createBandPng(width,height);
+    const colsMax=Math.min(2048,width),rowsMax=Math.min(64,height);
+    const canvas=new OffscreenCanvas(colsMax,rowsMax),ctx=canvas.getContext('2d',{willReadFrequently:true});
+    const maskCanvas=matte?new OffscreenCanvas(colsMax,rowsMax):null,maskCtx=maskCanvas?.getContext('2d',{willReadFrequently:true});
+    for(let top=0;top<height;top+=rowsMax){
+      const rows=Math.min(rowsMax,height-top),band=new Uint8Array(width*rows*4);
+      for(let left=0;left<width;left+=colsMax){
+        const cols=Math.min(colsMax,width-left);
+        ctx.clearRect(0,0,colsMax,rowsMax);ctx.drawImage(image,left,top,cols,rows,0,0,cols,rows);
+        if(kind==='erase'){
+          ctx.globalCompositeOperation='destination-out';
+          paintRepairMask(ctx,width,height,marks,1,1,-left,-top);
+          ctx.globalCompositeOperation='source-over';
+        }
+        const pixels=ctx.getImageData(0,0,cols,rows);
+        if(kind==='color')colorPixels(pixels.data,...values);
+        if(kind==='backgroundColor'){
+          maskCtx.clearRect(0,0,colsMax,rowsMax);maskCtx.drawImage(matte,left,top,cols,rows,0,0,cols,rows);
+          const adjusted=new Uint8ClampedArray(pixels.data);colorPixels(adjusted,...values);
+          mixBackgroundColor(pixels.data,adjusted,maskCtx.getImageData(0,0,cols,rows).data,false);
+        }
+        for(let y=0;y<rows;y++)band.set(pixels.data.subarray(y*cols*4,(y+1)*cols*4),(y*width+left)*4);
+      }
+      await encoder.write(band,rows);
+      self.postMessage({progress:'Guardando por bloques · '+Math.round(100*(top+rows)/height)+' %',stage:'cpu'});
+    }
+    const {png}=await encoder.finish();finished=true;return png;
+  }finally{if(!finished)await encoder?.abort();matte?.close();image.close();}
+}
+
 async function repairSelection({photo,strokes,mode,fsrcnnUrl,forceCpu=false}) {
   const bitmap=await createImageBitmap(photo);
   try {
     const {width,height}=bitmap;
-    if(width*height>16000000 || Math.max(width,height)>8192) throw Error('La foto supera el tamaño admitido para el pincel.');
+    if(width*height>64000000 || Math.max(width,height)>16384) throw Error('El pincel admite hasta 64 MP y 16384 px por lado.');
     const area=brushBounds(width,height,strokes);
     if(area.w<=0 || area.h<=0) throw Error('Marcá un área de la foto.');
+    if(width*height>4000000 || Math.max(width,height)>4096)return await runRepairModel(mode,fsrcnnUrl,forceCpu,(ort,session)=>repairLargeSelection(bitmap,area,strokes,mode,ort,session));
     const canvas=new OffscreenCanvas(width,height);
     const ctx=canvas.getContext('2d',{willReadFrequently:true});
     return await runRepairModel(mode,fsrcnnUrl,forceCpu,async(ort,session)=>{
@@ -2738,9 +2809,10 @@ async function composeBackgroundBands(subject,backdrop,meshBlob){
   }
 }
 
-self.onmessage = async ({data: {cutout, background, strokes=[], original, generate, currentComposition, mesh, catalogBackground, standalonePhoto, frameExtension, repair}}) => {
+self.onmessage = async ({data: {cutout, background, strokes=[], original, generate, currentComposition, mesh, catalogBackground, standalonePhoto, frameExtension, repair, pixelEdit}}) => {
   let subject, backdrop, originalPhoto, current;
   try {
+    if(pixelEdit){self.postMessage({image:await editPixelsByBands(pixelEdit)});return;}
     if (repair) {
       self.postMessage(await repairSelection(repair));
       return;
@@ -3471,6 +3543,7 @@ frameCutout.onclick = () => openFraming(after, 'Encuadrá la silueta antes de el
 frameComposite.onclick = () => openFraming(composite, 'Foto con fondo');
 async function framedPng(source, box) {
   if (box.width*box.height > 64000000 || Math.max(box.width,box.height) > 16384) throw Error('El encuadre supera la resolución de exportación (64 MP o 16384 px por lado). Reducí la ampliación o aumentá el zoom.');
+  if(box.width*box.height>4000000 || Math.max(box.width,box.height)>4096)return exportFramePixels(await (await fetch(source.src)).blob(),box,{width:source.naturalWidth,height:source.naturalHeight});
   const canvas = new OffscreenCanvas(box.width, box.height);
   canvas.getContext('2d').drawImage(source,-box.x,-box.y);
   return await canvas.convertToBlob({type:'image/png'});
@@ -3619,8 +3692,8 @@ async function runRepairJob(key,args,status) {
 completeFrame.onclick = async () => {
   if (!frameImage || completeFrame.disabled) return;
   const source = frameImage, request = frameRequest, box = currentFrame();
-  if (box.width*box.height > 16000000 || Math.max(box.width,box.height) > 8192) {
-    completeFrameStatus.textContent = 'Reducí el lienzo para que no supere 16 megapíxeles ni 8192 px por lado.';
+  if (box.width*box.height > 64000000 || Math.max(box.width,box.height) > 16384) {
+    completeFrameStatus.textContent = 'El relleno admite hasta 64 MP y 16384 px por lado.';
     return;
   }
   busy(true);
@@ -3789,15 +3862,7 @@ eraseApply.onclick = async () => {
   busy(true);
   let bitmap;
   try {
-    bitmap = await createImageBitmap(prior);
-    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(bitmap, 0, 0);
-    bitmap.close();
-    bitmap = undefined;
-    ctx.globalCompositeOperation = 'destination-out';
-    paintErase(ctx, canvas.width, canvas.height, marks);
-    const png = await canvas.convertToBlob({type: 'image/png'});
+    const {image:png}=await runRepairJob('pixelEdit',{photo:prior,marks,kind:'erase'},eraseStatus);
     previousCutout = prior;
     clearComposite();
     showCutout(png);
@@ -4718,10 +4783,8 @@ function paintBackgroundColor(canvas,isolated,values) {
 async function backgroundColorResult() {
   const values=colorSliders.map(slider=>Number(slider.value));
   if(!values.some(Boolean)) return workingPhoto;
-  const {width,height}=backgroundColorEdit.original;
-  const canvas=new OffscreenCanvas(width,height);
-  paintBackgroundColor(canvas,false,values);
-  return canvas.convertToBlob({type:'image/png'});
+  const {image}=await runRepairJob('pixelEdit',{photo:workingPhoto,subject:cutoutBlob,values,kind:'backgroundColor'},backgroundColorStatus);
+  return image;
 }
 
 isolateBackground.onclick=async()=>{
@@ -4819,9 +4882,9 @@ async function refreshColorSource(){
   try{
     const bitmap=await createImageBitmap(activeEditingBlob());
     if(version!==colorVersion){bitmap.close();return;}
-    if(bitmap.width*bitmap.height>16000000 || Math.max(bitmap.width,bitmap.height)>8192){
+    if(bitmap.width*bitmap.height>64000000 || Math.max(bitmap.width,bitmap.height)>16384){
       bitmap.close();
-      throw Error('La foto supera los límites de tamaño del editor.');
+      throw Error('Color admite hasta 64 MP y 16384 px por lado.');
     }
     colorBitmap=bitmap;
     colorOriginal.src = savedCutoutActive && cutoutBlob ? outputUrl : originalUrl;
@@ -4869,9 +4932,8 @@ async function finishColor(continueEditing){
   try{
     let blob=workingPhoto;
     if(colorEnabled()){
-      const canvas=new OffscreenCanvas(colorBitmap.width,colorBitmap.height);
-      paintColors(canvas);
-      blob=await canvas.convertToBlob({type:'image/png'});
+      const {image}=await runRepairJob('pixelEdit',{photo:activeEditingBlob(),values:colorSliders.map(slider=>Number(slider.value)),kind:'color'},colorStatus);
+      blob=image;
     }
     if(continueEditing) setWorkingPhoto(blob,'Foto con color ajustado',true);
     else await downloadEdit(blob,blob.name || 'foto-color.png');
@@ -4930,8 +4992,8 @@ function busy(value) {
 picker.onchange = () => {
   const file=picker.files[0];
   if (!file) return;
-  if (file.size>20000000) {
-    workspaceStatus.textContent='La foto supera el límite de 20 MB.';
+  if (file.size>64000000) {
+    workspaceStatus.textContent='La foto supera el límite de archivo de 64 MB.';
     return;
   }
   draftBackground=undefined;
@@ -4945,7 +5007,7 @@ picker.onchange = () => {
 function setWorkingPhoto(file, label, fromEdit = false) {
   savedCutoutActive = false;
   workspaceStatus.textContent = '';
-  workingPhoto = !fromEdit && file?.size > 20000000 ? undefined : file;
+  workingPhoto = !fromEdit && file?.size > 64000000 ? undefined : file;
   clearRestoration();
   clearOutput();
   if (originalUrl) URL.revokeObjectURL(originalUrl);
@@ -4958,7 +5020,7 @@ function setWorkingPhoto(file, label, fromEdit = false) {
     before.src = originalUrl;
     before.parentElement.hidden = false;
   } else if (file) {
-    photoStatus.textContent = 'La foto supera el límite de 20 MB.';
+    photoStatus.textContent = 'La foto supera el límite de archivo de 64 MB.';
   }
   frameOriginal.hidden = !workingPhoto;
   busy(false);
@@ -5240,7 +5302,8 @@ function modelWorkerCode(id) {
   const helpers=[loadVerifiedModel];
   if (id==='restore-worker' || id==='compose-worker') helpers.push(fsrcnnLuma,fsrcnnTile);
   let shared='';
-  if(id==='compose-worker'){
+  if(id==='compose-worker')helpers.push(colorPixels,mixBackgroundColor);
+  if(id==='compose-worker' || id==='model-worker'){
     const source=document.getElementById('restore-worker').textContent;
     const start=source.indexOf('const pngCrcTable='),end=source.indexOf('// Recompress encoded samples directly:');
     if(start<0 || end<=start)throw Error('No se encontró el codificador PNG por bandas.');
@@ -5750,9 +5813,7 @@ async function workspaceOutput() {
     return {photo:displayed};
   }
   if (workspaceTab === 'color' && colorBitmap && colorEnabled()) {
-    const canvas = new OffscreenCanvas(colorBitmap.width,colorBitmap.height);
-    paintColors(canvas);
-    const photo = await canvas.convertToBlob({type:'image/png'});
+    const {image:photo}=await runRepairJob('pixelEdit',{photo:activeEditingBlob(),values:colorSliders.map(slider=>Number(slider.value)),kind:'color'},colorStatus);
     return savedCutoutActive ? {photo,cutout:photo,cutoutActive:true} : {photo};
   }
   if (workspaceTab === 'restore' && restoredBitmap) {
