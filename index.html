@@ -3,9 +3,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Retoque local · Recorte y fondo</title>
+<link rel="manifest" href="./manifest.webmanifest">
+<meta name="theme-color" content="#244e3e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Agarsito">
+<link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+<script src="./model-cache.js?v=1"></script>
+<script src="./storage-protection.js?v=1"></script>
 <script>
 // Enable shared-memory WASM on next reload; never interrupt a live edit.
-if(!self.crossOriginIsolated && 'serviceWorker' in navigator && window.isSecureContext){
+if('serviceWorker' in navigator && window.isSecureContext){
   navigator.serviceWorker.getRegistration('./').then(existing=>{
     if(!existing || existing.active?.scriptURL.endsWith('/lama-isolation-sw.js') || existing.installing?.scriptURL.endsWith('/lama-isolation-sw.js'))
       return navigator.serviceWorker.register('./lama-isolation-sw.js',{scope:'./'});
@@ -3851,6 +3859,7 @@ function runPersistentLama(args,status){
     try{
       worker=getPersistentLamaWorker();
       worker.onmessage=({data})=>{
+      if(consumeModelStorage(data))return;
         if(data.progress){
           if(data.lamaPhase && data.lamaPhase!==phase){recordPhase();phase=data.lamaPhase;phaseAt=performance.now();}
           if(Number.isFinite(data.percent))floor=Math.max(floor,data.percent);
@@ -3904,6 +3913,7 @@ async function runRepairJob(key,args,status) {
       },1000);
       worker=new Worker(url,{type:'module'});
       worker.onmessage=({data})=>{
+      if(consumeModelStorage(data))return;
         if(data.progress) {update(data.progress,data.stage);return;}
         if(data.image) {finish(null,data);return;}
         const error=Error(data.error || 'El modelo no devolvió una imagen.');
@@ -4323,6 +4333,7 @@ meshButton.onclick = async () => {
         timeout=setTimeout(()=>reject(Error('La malla dejó de avanzar. Mantené la pestaña abierta e intentá de nuevo.')),120000);
       };
       worker.onmessage=({data})=>{
+      if(consumeModelStorage(data))return;
         if(Number.isFinite(data.progress)){
           meshStatus.textContent='Aplicando malla por franjas · '+data.progress+' %';
           watch();
@@ -4639,6 +4650,7 @@ async function composeBackground(selectedStrokes, generate = false, currentCompo
       timeout=setTimeout(()=>finish({error:'La composición dejó de avanzar. Probá cerrar otras pestañas.'}),generate?150000:120000);
     };
     worker.onmessage = ({data}) => {
+      if(consumeModelStorage(data))return;
       if (data.progress){composeStatus.textContent=data.progress;restartTimeout();}
       else finish(data);
     };
@@ -4936,6 +4948,7 @@ async function startRestoration(useCpu, fallbackMessage = '') {
   try {
     worker = new Worker(url, {type: 'module'});
     worker.onmessage = ({data}) => {
+      if(consumeModelStorage(data))return;
       if (data.phase || data.progress !== undefined) {
         if (paused) return;
         restartTimer();
@@ -5008,6 +5021,7 @@ diagnoseButton.onclick = () => {
   try {
     worker = new Worker(url,{type:'module'});
     worker.onmessage = ({data}) => {
+      if(consumeModelStorage(data))return;
       if (data.diagnosticLine) append(data.diagnosticLine);
       else if (data.diagnosticDone || data.error) finish(data.error);
     };
@@ -5466,6 +5480,7 @@ function runModel(backend, note = '', photo, portrait = false, birefnet = false)
   try {
     worker = new Worker(url, {type: 'module'});
     worker.onmessage = ({data}) => {
+      if(consumeModelStorage(data))return;
       if (data.phase) feedback.textContent=note+data.phase;
       else finish(data);
     };
@@ -5518,6 +5533,7 @@ function startDiagnostic(photo) {
   try {
     worker = new Worker(url);
     worker.onmessage = ({data}) => {
+      if(consumeModelStorage(data))return;
       latestReport = data.report;
       if (!data.lastPassed) updateProfile(null);
       if (data.lastPassed) updateProfile({
@@ -5580,20 +5596,20 @@ async function loadVerifiedModel(url,expected,report) {
     if (hash !== expected) throw Error('El modelo no coincide con la versión verificada.');
     return bytes;
   }
-  let cache;
-  try {
-    cache = await caches.open('agarsito-verified-models-v1');
-    const saved = await cache.match(url);
-    if (saved) {report?.('Modelo encontrado en la caché…');return await read(saved);}
-  } catch {
-    if (cache) await cache.delete(url).catch(()=>{});
+  const cache=createModelCache('agarsito-verified-models-v1');
+  const saved=await cache.match(url);
+  if(saved){
+    try{report?.('Modelo encontrado en la caché…');return await read(saved);}
+    catch{await cache.delete(url);}
   }
   report?.('Conectando para descargar el modelo…');
-  const response = await fetch(url,{cache:'force-cache'});
-  if (!response.ok) throw Error('No se pudo descargar el modelo (HTTP '+response.status+').');
-  const bytes = await read(response,true);
-  if (cache && report) cache.put(url,new Response(bytes)).catch(()=>{});
-  else if (cache) await cache.put(url,new Response(bytes)).catch(()=>{});
+  const response=await fetch(url,{cache:'no-store'});
+  if(!response.ok)throw Error('No se pudo descargar el modelo (HTTP '+response.status+').');
+  const bytes=await read(response,true);
+  report?.('Guardando modelo en este dispositivo…');
+  // Do not terminate a worker with a pending cache write, even when reporting progress.
+  const saving=report ? setInterval(()=>report('Guardando modelo en este dispositivo…'),3000) : undefined;
+  try{await cache.put(url,new Response(bytes));}finally{if(saving)clearInterval(saving);}
   return bytes;
 }
 
@@ -5642,7 +5658,7 @@ function meshVisibleAnchor(pixels,width,height){
  return maxX<0?{x:.5,y:.5}:{x:(minX+maxX+1)/(2*width),y:(minY+maxY+1)/(2*height)};
 }
 function modelWorkerCode(id) {
-  const helpers=[loadVerifiedModel,meshVisibleAnchor];
+  const helpers=[createModelCache,loadVerifiedModel,meshVisibleAnchor];
   if (id==='restore-worker' || id==='compose-worker') helpers.push(fsrcnnLuma,fsrcnnTile);
   let shared='';
   if(id==='compose-worker')helpers.push(colorPixels,mixBackgroundColor);
@@ -5770,7 +5786,8 @@ async function renderSeparateMesh(photo,layer){
   url=URL.createObjectURL(new Blob([modelWorkerCode('restore-worker')],{type:'text/javascript'}));worker=new Worker(url,{type:'module'});
   return await new Promise((resolve,reject)=>{
    const watch=()=>{clearTimeout(timeout);timeout=setTimeout(()=>reject(Error('La fusión dejó de avanzar. Intentá de nuevo.')),120000);};
-   worker.onmessage=({data})=>{if(Number.isFinite(data.progress)){watch();return;}if(data.png)resolve(data);else reject(Error(data.error || 'No se pudo fusionar la malla.'));};
+   worker.onmessage=({data})=>{
+      if(consumeModelStorage(data))return;if(Number.isFinite(data.progress)){watch();return;}if(data.png)resolve(data);else reject(Error(data.error || 'No se pudo fusionar la malla.'));};
    worker.onerror=()=>reject(Error('El navegador interrumpió la fusión.'));
    watch();worker.postMessage({meshJob:{photo,overlay:layer.overlay,nativeSize:layer.nativeSize,placement:layer.placement}});
   });
@@ -5998,15 +6015,23 @@ async function editCheckpoint(value) {
   });
 }
 let restoringDraft=false, autosaveTimer;
-const storageManager=navigator.storage;
-let protectedStorage=false;
+const storageProtection=createStorageProtection();
 const persistentButton=document.createElement('button');
-persistentButton.textContent='Proteger guardado';
+persistentButton.type='button';
+persistentButton.textContent='Proteger almacenamiento';
+const storageDetails=document.createElement('details');
+storageDetails.className='editor-storage-notice';
+const storageSummary=document.createElement('summary');
+storageSummary.textContent='Almacenamiento del dispositivo';
+const storageInfo=document.createElement('p');
+const modelStorageNotice=document.createElement('p');
+modelStorageNotice.setAttribute('role','status');
 const storageNotice=document.createElement('p');
 storageNotice.className='editor-storage-notice';
 storageNotice.setAttribute('role','status');
 storageNotice.hidden=true;
-header.append(persistentButton,storageNotice);
+storageDetails.append(storageSummary,storageInfo,persistentButton,modelStorageNotice);
+header.append(storageDetails,storageNotice);
 
 function storageProblem(error) {
   storageNotice.textContent=error?.name==='QuotaExceededError'
@@ -6014,21 +6039,56 @@ function storageProblem(error) {
     : 'El navegador bloqueó el guardado. Probá en Safari o Chrome en modo normal, o descargá una copia.';
   storageNotice.hidden=false;
 }
-storageManager?.persisted?.().then(persistent=>{
-  protectedStorage=persistent;
-  persistentButton.hidden=persistent;
-}).catch(()=>{});
+function showStorageState(state){
+  const mb=value=>(value/1048576).toFixed(0)+' MB';
+  storageSummary.textContent=state.persistent===true ? 'Almacenamiento protegido' : 'Almacenamiento local sin protección confirmada';
+  persistentButton.disabled=state.persistent===true;
+  persistentButton.hidden=!state.supported;
+  persistentButton.textContent=state.persistent===true ? 'Protección activada' : 'Proteger almacenamiento';
+  storageInfo.textContent=(state.persistent===true
+    ? 'El navegador concedió almacenamiento persistente para modelos y avances. Borrar los datos del sitio también los elimina.'
+    : state.supported ? 'El navegador decide si concede protección. Podés solicitarla con el botón.'
+    : 'Este navegador no ofrece la solicitud de almacenamiento persistente. En iPhone, probá con iOS 17 o posterior.')+
+    (Number.isFinite(state.quota) && Number.isFinite(state.usage)
+      ? ' Uso estimado: '+mb(state.usage)+'. Disponible dentro del límite del sitio: '+mb(Math.max(0,state.quota-state.usage))+'.' : '')+
+    (state.standalone
+      ? ' Los modelos se guardan en esta app instalada; Safari mantiene sus propios datos.'
+      : ' En iPhone, instalá desde Compartir → Añadir a pantalla de inicio. Cargá los modelos desde ese mismo ícono.');
+}
+async function refreshStorageProtection(request=false){
+  showStorageState(await (request ? storageProtection.request() : storageProtection.inspect()));
+}
 persistentButton.onclick=async()=>{
-  try {
-    protectedStorage=!!(await storageManager?.persist?.());
-    persistentButton.hidden=protectedStorage;
-    storageNotice.textContent=protectedStorage
-      ? 'El navegador activó el almacenamiento persistente.'
-      : 'El navegador no concedió protección adicional. El guardado local sigue disponible cuando IndexedDB funciona.';
-    storageNotice.hidden=false;
-    if (workingPhoto) saveLatestWork();
-  } catch(error) { storageProblem(error); }
+  persistentButton.disabled=true;
+  try{await refreshStorageProtection(true);if(workingPhoto)await saveLatestWork();}
+  finally{if(persistentButton.textContent!=='Protección activada')persistentButton.disabled=false;}
 };
+const modelStorageFailures=new Map();
+function consumeModelStorage(data){
+  if(!data.modelStorage)return false;
+  const {state,error,name,key}=data.modelStorage;
+  const entry=name+'|'+key;
+  if(state==='warning'){
+    modelStorageFailures.set(entry,error);
+    modelStorageNotice.textContent=error==='QuotaExceededError'
+      ? 'El modelo funciona en esta sesión, pero no quedó guardado por falta de espacio. Liberá espacio antes de volver a cargarlo.'
+      : 'El modelo funciona en esta sesión, pero el navegador no pudo guardarlo. Podría descargarse de nuevo al abrir la app.';
+    storageDetails.open=true;
+    modelStorageNotice.dataset.failed='1';
+  }else if(state==='saved'){
+    modelStorageFailures.delete(entry);
+    // Keep warnings for other models whose writes failed.
+    if(!modelStorageFailures.size){delete modelStorageNotice.dataset.failed;modelStorageNotice.textContent='Modelo guardado en este dispositivo.';}
+    refreshStorageProtection();
+  }
+  return true;
+}
+window.addEventListener('agarsito-model-storage',event=>consumeModelStorage({modelStorage:event.detail}));
+// Request again inside this container: Safari's grant cannot protect a separate PWA.
+refreshStorageProtection(!!(navigator.standalone || window.matchMedia('(display-mode: standalone)').matches));
+window.addEventListener('pointerdown',()=>refreshStorageProtection(true),{once:true});
+window.addEventListener('pageshow',()=>refreshStorageProtection());
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refreshStorageProtection();});
 
 function latestWork() {
   const frameSources=[before,after,composite];
@@ -6361,6 +6421,6 @@ exportWorkspace.onclick = async () => {
 };
 selectWorkspaceTool('frame');
 </script>
-<script type="module" src="./object-selector.js?v=13"></script>
+<script type="module" src="./object-selector.js?v=14"></script>
 <script type="module" src="./resolution-controls.js?v=2"></script>
 </html>

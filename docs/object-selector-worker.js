@@ -1,3 +1,4 @@
+import './model-cache.js?v=1';
 import {choosePromptMask} from './selection-mask.js?v=3';
 let runtimePromise,model,processor,processed,embeddings;
 let running=false;
@@ -6,7 +7,9 @@ async function runtime(){
   if(!runtimePromise)runtimePromise=import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.0').catch(error=>{runtimePromise=undefined;throw error;});
   const api=await runtimePromise;
   api.env.allowLocalModels=false;
-  api.env.useBrowserCache=true;
+  api.env.useBrowserCache=false;
+  api.env.useCustomCache=true;
+  api.env.customCache=createModelCache('transformers-cache');
   api.env.backends.onnx.wasm.numThreads=1;
   return api;
 }

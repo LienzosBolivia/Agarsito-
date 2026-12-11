@@ -105,12 +105,13 @@ el('start').onclick=async()=>{
  let version;
  try{
   prepareImage();version=requestVersion;loadingModel=true;lock(false);
-  const entry=new URL('./object-selector-worker.js?v=4',import.meta.url).href;
+  const entry=new URL('./object-selector-worker.js?v=5',import.meta.url).href;
   workerUrl=URL.createObjectURL(new Blob(['import '+JSON.stringify(entry)+';'],{type:'text/javascript'}));
   worker=new Worker(workerUrl,{type:'module'});watchSam();
   worker.onerror=event=>{stopSam();fail(Error('SAM no pudo iniciar o ejecutar el modelo. '+(event.message||'Revisá la conexión y volvé a cargarlo.')));};
   worker.onmessageerror=()=>{stopSam();fail(Error('No se pudo leer la respuesta de SAM.'));};
   worker.onmessage=async({data})=>{
+   if(consumeModelStorage(data))return;
    if(version!==requestVersion)return;
    if(data.error){
     clearTimeout(watchdog);if(loadingModel)stopSam();
