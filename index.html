@@ -11,7 +11,7 @@
 <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
 <script src="./model-cache.js?v=1"></script>
 <script src="./storage-protection.js?v=1"></script>
-<script src="./slider-hold.js?v=4"></script>
+<script src="./slider-hold.js?v=5"></script>
 <script src="./frame-geometry.js?v=1"></script>
 <script>
 // Enable shared-memory WASM on next reload; never interrupt a live edit.
@@ -81,9 +81,6 @@ main.agarsito-editor {width:min(1440px,100%);max-width:none;height:100dvh;margin
 .editor-panel summary {cursor:pointer;color:#234b3b}
 .editor-footer {min-height:36px}
 .editor-footer div {display:flex;flex-wrap:wrap;gap:5px}
-.slider-hold-track {position:relative;display:block;touch-action:pan-y}
-.slider-hold-hit {position:absolute;inset:0;z-index:2;display:block;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
-.slider-hold-track input[type=range] {pointer-events:none!important}
 .agarsito-editor input[type=range] {touch-action:pan-y;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 .agarsito-editor input[type=range][data-slider-locked=true] {opacity:.55;cursor:default}
 .agarsito-editor input[type=range][data-slider-holding=true] {outline:2px dashed #b07a23;outline-offset:2px;border-radius:8px}
@@ -5768,10 +5765,16 @@ exportWorkspace.textContent = 'Descargar';
 exportWorkspace.title='PNG optimizado sin pérdida: conserva resolución, transparencia y píxeles.';
 const sliderHelp=document.createElement('p');
 sliderHelp.id='slider-help';sliderHelp.setAttribute('role','status');
+const directSliderLabel=document.createElement('label');
+directSliderLabel.style.cssText='display:flex;align-items:center;gap:.4rem;font-size:.8rem';
+const directSliderMode=document.createElement('input');
+directSliderMode.type='checkbox';directSliderMode.id='direct-slider-mode';
+directSliderMode.style.cssText='display:inline;margin:0';
+directSliderLabel.append(directSliderMode,document.createTextNode('Usar barras sin bloqueo'));
 const workspaceStatus = document.createElement('p');
 workspaceStatus.setAttribute('role','status');
 actions.append(undoWorkspace,redoWorkspace,exportWorkspace);
-footer.append(actions,workspaceStatus,sliderHelp);
+footer.append(actions,workspaceStatus,directSliderLabel,sliderHelp);
 
 const separateMeshStage=document.createElement('div');
 separateMeshStage.style.cssText='position:absolute;inset:0;pointer-events:none;z-index:2;display:none';
@@ -6272,6 +6275,12 @@ sliderHoldControls=installSliderHoldControls(editor,{
   onEnd:()=>{activeRangeGesture=null;saveLatestWork();},
   announce:message=>{sliderHelp.textContent=message;}
 });
+try{directSliderMode.checked=localStorage.getItem('agarsito-direct-sliders')==='1';}catch{}
+sliderHoldControls.setDirectMode(directSliderMode.checked);
+directSliderMode.onchange=()=>{
+  sliderHoldControls.setDirectMode(directSliderMode.checked);
+  try{localStorage.setItem('agarsito-direct-sliders',directSliderMode.checked?'1':'0');}catch{}
+};
 editor.addEventListener('change',event=>{
   if(event.target?.matches?.('input[type="range"]'))extendSizeRange(event.target);
 },true);
