@@ -3,7 +3,7 @@
 function installSliderHoldControls(root,{onStart=()=>{},onEnd=()=>{},canEdit=()=>true,announce=()=>{},holdMs=2000,idleMs=4000}={}){
  const doc=root.ownerDocument,view=doc.defaultView;
  const shields=new WeakMap(),controls=new WeakMap(),values=new WeakMap();
- let unlocked,pending,gesture,scrolling,holdTimer,idleTimer,idleVersion=0;
+ let unlocked,pending,gesture,scrolling,holdTimer,idleTimer,idleVersion=0,unlockedByTouch=false;
  const sliders=()=>root.querySelectorAll('input[type="range"]');
  const range=target=>controls.get(target) || (target?.matches?.('input[type="range"]') && root.contains(target)?target:null);
  const editable=input=>input && root.contains(input) && !input.disabled && !input.closest('[hidden]') && canEdit();
@@ -38,13 +38,13 @@ function installSliderHoldControls(root,{onStart=()=>{},onEnd=()=>{},canEdit=()=
  function lock(){
   ++idleVersion;view.clearTimeout(idleTimer);idleTimer=undefined;
   view.clearTimeout(holdTimer);holdTimer=undefined;
-  const old=gesture;gesture=undefined;pending=undefined;scrolling=undefined;unlocked=undefined;
+  const old=gesture;gesture=undefined;pending=undefined;scrolling=undefined;unlocked=undefined;unlockedByTouch=false;
   // Revoke ownership before autosave or any callbacks can run or fail.
   decorate();announce(help);end(old);
  }
  function idle(){view.clearTimeout(idleTimer);const version=++idleVersion;idleTimer=view.setTimeout(()=>{if(version===idleVersion)lock();},idleMs);}
  function sync(){lock();for(const input of sliders())values.set(input,input.value);}
- function unlock(input){unlocked=input;decorate();announce('Barra desbloqueada. Deslizá para ajustar.');idle();}
+ function unlock(input,pointerType){unlocked=input;unlockedByTouch=pointerType==='touch';decorate();announce('Barra desbloqueada. Deslizá para ajustar.');idle();}
  function begin(input,source,id,x,pointerType){gesture={input,shield:shields.get(input),source,id,x,pointerType,start:Number(input.value),changed:false};}
  function capture(){if(gesture?.source==='pointer')try{gesture.shield.setPointerCapture(gesture.id);}catch{}}
  function change(value){
@@ -65,7 +65,7 @@ function installSliderHoldControls(root,{onStart=()=>{},onEnd=()=>{},canEdit=()=
   cancelHold();pending={input,source,id,x,y,lastX:x,lastY:y,pointerType};const start=pending;decorate();
   holdTimer=view.setTimeout(()=>{
    if(pending!==start || !editable(input)){cancelHold();return;}
-   pending=undefined;unlock(input);
+   pending=undefined;unlock(input,pointerType);
    if(source!=='keyboard'){begin(input,source,id,start.lastX,pointerType);capture();}
   },holdMs);
  }
@@ -76,7 +76,7 @@ function installSliderHoldControls(root,{onStart=()=>{},onEnd=()=>{},canEdit=()=
   // Focusing a native range on touch can hand the gesture back to the browser.
   if(pointerType!=='touch')input.focus({preventScroll:true});
   values.set(input,input.value);
-  if(unlocked===input){begin(input,source,id,x,pointerType);capture();idle();}
+  if(unlocked===input){unlockedByTouch=pointerType==='touch';begin(input,source,id,x,pointerType);capture();idle();}
   else hold(input,source,id,x,y,pointerType);
  }
  function scrollContainer(input){
@@ -145,11 +145,11 @@ function installSliderHoldControls(root,{onStart=()=>{},onEnd=()=>{},canEdit=()=
   if([' ','Enter'].includes(event.key)){
    suppress(event);if(event.repeat || !editable(input))return;
    if(unlocked && unlocked!==input)lock();
-   if(unlocked===input)idle();else hold(input,'keyboard',null,0,0,'keyboard');return;
+   if(unlocked===input){unlockedByTouch=false;idle();}else hold(input,'keyboard',null,0,0,'keyboard');return;
   }
   if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(event.key))return;
   suppress(event);if(unlocked!==input || !editable(input))return;
-  if(!gesture)begin(input,'keyboard',null,0,'keyboard');
+  if(!gesture){unlockedByTouch=false;begin(input,'keyboard',null,0,'keyboard');}
   const step=Number(input.step)||1,value=Number(input.value),direction=view.getComputedStyle(input).direction==='rtl'?-1:1;
   const delta={ArrowLeft:-direction,ArrowRight:direction,ArrowUp:1,ArrowDown:-1,PageUp:10,PageDown:-10}[event.key];
   idle();change(event.key==='Home'?Number(input.min):event.key==='End'?Number(input.max):value+delta*step);
@@ -159,7 +159,8 @@ function installSliderHoldControls(root,{onStart=()=>{},onEnd=()=>{},canEdit=()=
   if([' ','Enter'].includes(event.key)){suppress(event);if(pending?.source==='keyboard')cancelHold();}
   if(gesture?.source==='keyboard'){try{finish();}finally{if(unlocked)idle();}}
  },true);
- root.addEventListener('focusout',event=>{if(range(event.target) && !touching() && pending?.pointerType!=='touch' && gesture?.pointerType!=='touch')lock();},true);
+ // Phone focus changes after touchend must not shorten the timed adjustment window.
+ root.addEventListener('focusout',event=>{if(range(event.target) && !unlockedByTouch && !touching() && pending?.pointerType!=='touch' && gesture?.pointerType!=='touch')lock();},true);
  for(const type of ['click','contextmenu'])root.addEventListener(type,event=>{if(range(event.target))suppress(event);},true);
  view.addEventListener('blur',lock);view.addEventListener('pagehide',lock);
  doc.addEventListener('visibilitychange',()=>{if(doc.visibilityState==='hidden')lock();});

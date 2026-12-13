@@ -163,3 +163,12 @@ test('pointer-only touch devices still support the hold without native focus',()
  view.emit('pointermove',s.shield(a),{pointerType:'touch',clientX:148,clientY:32});assert.equal(a.value,'70');
  view.emit('pointerup',s.shield(a),{pointerType:'touch'});s.advance(4000);assert.equal(s.controller.unlocked,undefined);
 });
+test('phone focusout after releasing a long press does not cancel the adjustment window',()=>{
+ const s=setup(),{root,view,a}=s;
+ root.emit('touchstart',s.shield(a),{changedTouches:[finger(1)]});s.advance(2000);
+ view.emit('touchend',s.shield(a),{changedTouches:[finger(1)]});root.emit('focusout',a);
+ assert.equal(s.controller.unlocked,a,'A phone may change native focus after touchend; the idle timer owns relocking');
+ root.emit('touchstart',s.shield(a),{changedTouches:[finger(2)]});
+ view.emit('touchmove',s.shield(a),{changedTouches:[finger(2,140)]});assert.equal(a.value,'70');
+ view.emit('touchend',s.shield(a),{changedTouches:[finger(2,140)]});s.advance(4000);assert.equal(s.controller.unlocked,undefined);
+});
