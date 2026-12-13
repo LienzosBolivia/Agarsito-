@@ -1,12 +1,12 @@
 // Cache only this editor's shell. AI models use model-cache.js, without duplicates.
 const assets=['./','./index.html','./model-cache.js','./storage-protection.js',
-  './object-selector.js','./object-selector-worker.js','./selection-mask.js',
+  './slider-hold.js','./frame-geometry.js','./object-selector.js','./object-selector-worker.js','./selection-mask.js',
   './retouch-pixels.js','./manifest.webmanifest','./icons/apple-touch-icon.png',
   './icons/icon-192.png','./icons/icon-512.png'];
 const scope=new URL(self.registration.scope);
 const optionalAssets=['./resolution-controls.js'];
 const shellPrefix='agarsito-shell-'+scope.pathname+'-';
-const shellName=shellPrefix+'v1';
+const shellName=shellPrefix+'v2';
 const shellPaths=new Set([...assets,...optionalAssets].map(path=>new URL(path,scope).pathname));
 self.addEventListener('install',event=>event.waitUntil((async()=>{
   try{
