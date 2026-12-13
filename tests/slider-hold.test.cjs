@@ -105,3 +105,61 @@ test('a native browser input cannot move any locked thumb, even after the first 
  b.value='95';root.emit('input',b,{isTrusted:true});assert.equal(b.value,'50');
  s.advance(4000);const previous=a.value;a.value='95';root.emit('input',a,{isTrusted:true});assert.equal(a.value,previous);
 });
+const finger=(identifier,x=100,y=20)=>({identifier,clientX:x,clientY:y});
+test('phone hold survives compatibility pointer cancellation and small finger movement',()=>{
+ const s=setup(),{root,view,a}=s,target=s.shield(a);
+ root.emit('pointerdown',target,{pointerType:'touch',pointerId:7});
+ const start=root.emit('touchstart',target,{changedTouches:[finger(3)]});assert.equal(start.prevented,true);
+ view.emit('pointercancel',target,{pointerType:'touch',pointerId:7});
+ root.emit('focusout',a); // Mobile browsers may move native focus independently.
+ view.emit('touchmove',target,{changedTouches:[finger(3,108,32)]});
+ s.advance(1999);assert.equal(s.controller.unlocked,undefined);s.advance(1);
+ assert.equal(s.controller.unlocked,a);assert.equal(a.value,'50');assert.equal(s.doc.activeElement,undefined,'Touch never focuses the native range');
+ view.emit('touchmove',target,{changedTouches:[finger(3,148,32)]});assert.equal(a.value,'70');
+ view.emit('touchend',target,{changedTouches:[finger(3,148,32)]});assert.equal(s.ends,1);
+ s.advance(4000);assert.equal(s.controller.unlocked,undefined);
+});
+test('touch-only phones can unlock, drag and relock repeatedly without pointer events',()=>{
+ const s=setup(),{root,view,a}=s,target=s.shield(a);
+ for(let n=0;n<2;n++){
+  root.emit('touchstart',target,{changedTouches:[finger(n)]});s.advance(2000);assert.equal(s.controller.unlocked,a);
+  view.emit('touchmove',target,{changedTouches:[finger(n,140)]});assert.equal(a.value,String(70+n*20));
+  view.emit('touchend',target,{changedTouches:[finger(n,140)]});s.advance(4000);assert.equal(s.controller.unlocked,undefined);
+ }
+ assert.equal(s.starts,2);assert.equal(s.ends,2);
+});
+test('a second finger owns only its range; ending the first finger cannot cancel it',()=>{
+ const s=setup(),{root,view,a,b}=s;
+ root.emit('touchstart',s.shield(a),{changedTouches:[finger(1)]});s.advance(2000);
+ view.emit('touchmove',s.shield(a),{changedTouches:[finger(1,120)]});assert.equal(a.value,'60');
+ root.emit('touchstart',s.shield(b),{changedTouches:[finger(2)]});assert.equal(a.dataset.sliderLocked,'true');assert.equal(s.controller.unlocked,undefined);
+ view.emit('touchmove',s.shield(a),{changedTouches:[finger(1,180)]});view.emit('touchend',s.shield(a),{changedTouches:[finger(1,180)]});
+ s.advance(2000);assert.equal(s.controller.unlocked,b);assert.equal(a.value,'60');
+ view.emit('touchmove',s.shield(b),{changedTouches:[finger(2,140)]});assert.equal(b.value,'70');
+ view.emit('touchend',s.shield(b),{changedTouches:[finger(2,140)]});s.advance(4000);assert.equal(s.controller.unlocked,undefined);
+});
+test('a vertical swipe over a locked range scrolls the panel without changing values',()=>{
+ const s=setup(),{root,view,a}=s;
+ const panel={scrollTop:100,scrollHeight:1000,clientHeight:100,parentElement:null};
+ a.parentElement.parentElement=panel;view.getComputedStyle=node=>({direction:'ltr',overflowY:node===panel?'auto':'visible'});
+ root.emit('touchstart',s.shield(a),{changedTouches:[finger(1,100,100)]});
+ view.emit('touchmove',s.shield(a),{changedTouches:[finger(1,100,60)]});assert.equal(panel.scrollTop,140);
+ view.emit('touchmove',s.shield(a),{changedTouches:[finger(1,100,30)]});assert.equal(panel.scrollTop,170);
+ view.emit('touchend',s.shield(a),{changedTouches:[finger(1,100,30)]});s.advance(3000);
+ assert.equal(s.controller.unlocked,undefined);assert.equal(a.value,'50');assert.equal(s.starts,0);
+});
+test('real touch cancellation stops a pending hold and permits the next attempt',()=>{
+ const s=setup(),{root,view,a}=s;
+ root.emit('touchstart',s.shield(a),{changedTouches:[finger(1)]});s.advance(1000);
+ view.emit('touchcancel',s.shield(a),{changedTouches:[finger(1)]});s.advance(3000);assert.equal(s.controller.unlocked,undefined);
+ root.emit('touchstart',s.shield(a),{changedTouches:[finger(2)]});s.advance(2000);assert.equal(s.controller.unlocked,a);
+ view.emit('touchcancel',s.shield(a),{changedTouches:[finger(2)]});assert.equal(s.controller.unlocked,undefined);
+});
+test('pointer-only touch devices still support the hold without native focus',()=>{
+ const s=setup(),{root,view,a}=s;
+ root.emit('pointerdown',s.shield(a),{pointerType:'touch'});
+ view.emit('pointermove',s.shield(a),{pointerType:'touch',clientX:108,clientY:32});s.advance(2000);
+ assert.equal(s.controller.unlocked,a);assert.equal(s.doc.activeElement,undefined);
+ view.emit('pointermove',s.shield(a),{pointerType:'touch',clientX:148,clientY:32});assert.equal(a.value,'70');
+ view.emit('pointerup',s.shield(a),{pointerType:'touch'});s.advance(4000);assert.equal(s.controller.unlocked,undefined);
+});
