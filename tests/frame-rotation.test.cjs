@@ -62,3 +62,15 @@ test('rotation is recorded in workspace undo/redo',async()=>{
  c.rememberWorkspaceChange();current={...current,frame:{...current.frame,values:['20,27','portrait','50','50','0','17','rotation-v1']}};c.rememberWorkspaceChange();
  await c.undoWorkspace.onclick();assert.equal(current.frame.values[5],'0');await c.redoWorkspace.onclick();assert.equal(current.frame.values[5],'17');
 });
+test('undo restores the visible rotation thumb from the frame, overriding stale generic values',()=>{
+ const ids=['print-format','print-orientation','frame-x','frame-y','frame-size','frame-rotation'];
+ const controls=ids.map((id,i)=>({id,type:i<2?'select':'range',value:i<2?'':'17',min:'-180',max:'180',step:'.1'}));
+ let synchronized=0;
+ const c=vm.createContext({frameControls:controls,frameRotation:controls[5],frameImage:undefined,sliderHoldControls:{sync(){synchronized++;}},document:{getElementById:id=>controls.find(input=>input.id===id)}});
+ vm.runInContext(html.slice(html.indexOf('function legacyFrameSize('),html.indexOf('\nfunction currentFrame')),c);
+ vm.runInContext(html.slice(html.indexOf('function sliderFloor('),html.indexOf('\nfor (const control of frameControls)')),c);
+ const draft={frame:{values:['20,27','portrait','50','50','0','0','rotation-v1']},sliderStates:{'frame-rotation':['17','-360','360']}};
+ c.restoreEditorControls(draft);assert.equal(controls[5].value,'0');assert.equal(synchronized,1);
+ draft.frame.values[5]='-12.5';c.restoreEditorControls(draft);assert.equal(controls[5].value,'-12.5');assert.equal(synchronized,2);
+ c.restoreEditorControls({sliderStates:{'frame-rotation':['17','-180','180']}});assert.equal(controls[5].value,'0','A history entry without framing cannot retain the previous angle');
+});

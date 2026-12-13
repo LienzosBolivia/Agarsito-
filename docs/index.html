@@ -11,7 +11,7 @@
 <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
 <script src="./model-cache.js?v=1"></script>
 <script src="./storage-protection.js?v=1"></script>
-<script src="./slider-hold.js?v=1"></script>
+<script src="./slider-hold.js?v=2"></script>
 <script src="./frame-geometry.js?v=1"></script>
 <script>
 // Enable shared-memory WASM on next reload; never interrupt a live edit.
@@ -81,6 +81,9 @@ main.agarsito-editor {width:min(1440px,100%);max-width:none;height:100dvh;margin
 .editor-panel summary {cursor:pointer;color:#234b3b}
 .editor-footer {min-height:36px}
 .editor-footer div {display:flex;flex-wrap:wrap;gap:5px}
+.slider-hold-track {position:relative;display:block;touch-action:pan-y}
+.slider-hold-hit {position:absolute;inset:0;z-index:2;display:block;touch-action:pan-y;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.slider-hold-track input[type=range] {pointer-events:none!important}
 .agarsito-editor input[type=range] {touch-action:pan-y;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 .agarsito-editor input[type=range][data-slider-locked=true] {opacity:.55;cursor:default}
 .agarsito-editor input[type=range][data-slider-locked=false] {outline:2px solid #398763;outline-offset:2px;border-radius:8px}
@@ -3765,15 +3768,22 @@ function restoreSliderStates(states) {
     input.min=String(min);input.max=String(max);input.value=String(value);
   }
 }
+function restoreEditorControls(draft){
+  restoreSliderStates(draft.sliderStates);
+  // The frame snapshot wins over a stale generic copy of the same range.
+  if(Array.isArray(draft.frame?.values))restoreFrameControls(draft.frame.values);
+  else setSliderValue(frameRotation,0);
+  sliderHoldControls?.sync();
+}
 for (const control of frameControls) control.oninput=showFramePreview;
 frameSizeNeutral.onclick=()=>{
   if(!frameImage || editorBusy || Number(frameSize.value)===0)return;
   rememberWorkspaceChange();
-  frameSize.value='0';showFramePreview();saveLatestWork();
+  frameSize.value='0';sliderHoldControls?.sync();showFramePreview();saveLatestWork();
 };
 frameRotationNeutral.onclick=()=>{
   if(!frameImage || editorBusy || Number(frameRotation.value)===0)return;
-  rememberWorkspaceChange();frameRotation.value='0';showFramePreview();saveLatestWork();
+  rememberWorkspaceChange();frameRotation.value='0';sliderHoldControls?.sync();showFramePreview();saveLatestWork();
 };
 frameOriginal.onclick = () => openFraming(before, 'Ajustá el encuadre de la foto activa.');
 frameCutout.onclick = () => openFraming(after, 'Encuadrá la silueta antes de elegir el fondo.');
@@ -5861,6 +5871,7 @@ function latestWork() {
 }
 
 let selectionHistoryController,pendingRecoveredSelection;
+let sliderHoldControls;
 const historyLimit=5;
 let historyCurrent,historyPast=[],historyFuture=[],movingHistory=false,historyRecordScheduled=false,historyGeneration=0;
 const historyBlobIds=new WeakMap();
@@ -5979,7 +5990,7 @@ document.addEventListener('visibilitychange',()=>{
 window.addEventListener('pagehide',saveLatestWork);
 // One history checkpoint per completed range gesture; locked touches never edit.
 let activeRangeGesture=null;
-const sliderHoldControls=installSliderHoldControls(editor,{
+sliderHoldControls=installSliderHoldControls(editor,{
   canEdit:()=>!editorBusy && !restoringDraft && !movingHistory,
   onStart:input=>{rememberWorkspaceChange();activeRangeGesture=input;},
   onEnd:()=>{activeRangeGesture=null;saveLatestWork();},
@@ -6050,7 +6061,7 @@ async function recoverWork(draft) {
       backgroundColorStatus.textContent='Persona aislada. Ajustá el fondo en Color y después pulsá Volver a unir.';
     }
     if (draft.colors) colorSliders.forEach((slider,i)=>setSliderValue(slider,draft.colors[i] || '0'));
-    restoreSliderStates(draft.sliderStates);
+    restoreEditorControls(draft);
     if(frameImage)showFramePreview();
     hairBrushValue.value=hairBrushSize.value+' %';
     updateRestorationStrength();
