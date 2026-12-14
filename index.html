@@ -189,11 +189,13 @@ main.agarsito-editor {width:min(1440px,100%);max-width:none;height:100dvh;margin
 <select id="restore-mode">
 <option value="fsrcnn">FSRCNN ×2 (liviano)</option>
 <option value="super2" selected>Superresolución IA ×2 (más píxeles)</option>
+<option value="faces">Restaurar rostros · GFPGAN v1.4 (alta fidelidad)</option>
 <option value="focus">Recuperar enfoque sin alisar piel</option>
 <option value="fast">Nitidez rápida en GPU</option>
 <option value="light">Mejora suave de píxeles</option>
 <option value="strong">Restauración intensa de ruido y compresión</option>
 </select>
+<p id="restore-mode-hint" hidden></p>
 <button id="run-restore" disabled>Mejorar con GPU</button>
 <button id="run-restore-cpu" disabled>Procesar en CPU</button>
 <label id="restore-hybrid-option"><input type="checkbox" id="restore-hybrid" style="display:inline;margin:.3rem"> Probar GPU + CPU (experimental)</label>
@@ -1145,6 +1147,19 @@ async function runFsrcnn(image,adapter,modelUrl,started,large) {
   }
 }
 
+async function runFaceRestoration(image, adapter, useCpu, started) {
+  const {runFaceRestorationPipeline} = await import(new URL('face-restoration.js?v=1', self.location.href.startsWith('blob:') ? photoBase : self.location.href).href);
+  const result = await runFaceRestorationPipeline({
+    image,
+    adapter,
+    useCpu,
+    loadVerifiedModel,
+    report: phase => self.postMessage({phase}),
+    started
+  });
+  self.postMessage(result);
+}
+
 async function applyRetouchStrokePixels({photo,stroke,radius,mode}){
  const {retouchPixels}=await import(new URL('retouch-pixels.js?v=1',self.location.href.startsWith('blob:') ? photoBase : self.location.href).href);
  const image=await createImageBitmap(photo);let encoder,finished=false;
@@ -1371,6 +1386,11 @@ self.onmessage = async ({data}) => {
   try {
     const backend = useCpu ? 'wasm' : 'webgpu';
     const adapter = useCpu ? null : await navigator.gpu?.requestAdapter();
+    const faces = variant === 'faces' && !diagnostic;
+    if (faces && !useCpu && !adapter) {
+      self.postMessage({cpuFallback: true});
+      return;
+    }
     if (!useCpu && !adapter) throw Error('WebGPU no está disponible en este navegador. Podés usar la prueba rápida en CPU.');
     const bindingLimit = adapter ? Math.min(adapter.limits.maxStorageBufferBindingSize, adapter.limits.maxBufferSize) : Infinity;
     const nativeFocus = variant === 'focus' && !diagnostic;
@@ -1381,6 +1401,7 @@ self.onmessage = async ({data}) => {
     const plan = restorationPlan(probeMiB, 4866418, bindingLimit);
     if (!diagnostic) image = await createImageBitmap(photo);
     if (image && (image.width * image.height > 16000000 || Math.max(image.width,image.height) > 8192)) throw Error('La foto supera el tamaño admitido.');
+    if (faces) return await runFaceRestoration(image,adapter,useCpu,processingStarted);
     const large=(super2 || fsrcnn) && (image.width*image.height>4000000 || Math.max(image.width,image.height)>4096);
     if (large) self.postMessage({phase:'Ampliando por bloques a resolución original…'});
     if (fsrcnn) return await runFsrcnn(image,adapter,fsrcnnUrl,processingStarted,large);
@@ -1771,7 +1792,7 @@ self.onmessage = async ({data}) => {
         self.postMessage({phase:'Memoria insuficiente para ' + core + ' px. Reintentando con ' + selectedTiles[index+1] + ' px…'});
       }
     }
-  } catch(error) { self.postMessage({error:error.message,cpuFallback:!useCpu && !diagnostic && !/tamaño admitido|megapíxeles|descargar el modelo|versión verificada/i.test(error.message)}); }
+  } catch(error) { self.postMessage({error:error.message,cpuFallback:!useCpu && !diagnostic && !/tamaño admitido|megapíxeles|descargar el modelo|versión verificada|ningún rostro/i.test(error.message)}); }
   finally { image?.close(); }
 };
 </script>
@@ -4735,9 +4756,15 @@ const restoreCpu = document.querySelector('#run-restore-cpu');
 const restoreMode = document.querySelector('#restore-mode');
 const restoreHybrid = document.querySelector('#restore-hybrid');
 const restoreHybridOption = document.querySelector('#restore-hybrid-option');
+const restoreModeHint = document.querySelector('#restore-mode-hint');
 function syncHybridOption() {
   restoreHybridOption.hidden = !navigator.gpu || !['super2','light','strong'].includes(restoreMode.value);
   restoreHybrid.disabled = restoreButton.disabled;
+  const isFaces = restoreMode.value === 'faces';
+  restoreModeHint.hidden = !isFaces;
+  restoreModeHint.textContent = isFaces
+    ? 'Detecta cada rostro y lo mejora con GFPGAN v1.4 preservando rasgos y tono de piel originales (primera descarga ~162 MB, luego queda en caché).'
+    : '';
 }
 restoreMode.addEventListener('change',syncHybridOption);
 syncHybridOption();
@@ -4876,7 +4903,7 @@ function saveCalibration(next) {
 }
 restoreButton.onclick = () => startRestoration(false);
 restoreCpu.onclick = () => startRestoration(true);
-async function showRestoration(data,photo,variant,showImproved=true,strength=100) {
+async function showRestoration(data,photo,variant,showImproved=true,strength=variant==='faces'?80:100) {
   restoreOriginal = await createImageBitmap(data.beforePng || photo);
   restoredBitmap = await createImageBitmap(data.previewPng || data.png);
   enlargedRestoration = !!data.super2;
@@ -4899,8 +4926,8 @@ async function showRestoration(data,photo,variant,showImproved=true,strength=100
   setSliderValue(restoreStrength,strength);
   updateRestorationStrength();
   restoreResult.hidden = false;
-  const {png,previewPng,beforePng,idat,reference,width,height,super2,nativeFocus}=data;
-  restoreDraftData={data:{png,previewPng,beforePng,idat,reference,width,height,super2,nativeFocus},photo,variant};
+  const {png,previewPng,beforePng,idat,reference,width,height,super2,nativeFocus,facesCount}=data;
+  restoreDraftData={data:{png,previewPng,beforePng,idat,reference,width,height,super2,nativeFocus,facesCount},photo,variant};
 }
 async function commitRestorationForNextTool(){
   if(!restoredBitmap || !restoreDraftData)return;
@@ -4978,7 +5005,13 @@ async function startRestoration(useCpu, fallbackMessage = '') {
     try {
       if (!data.png) throw Error(data.error);
       await showRestoration(data,photo,variant);
-      restoreStatus.textContent = enlargedRestoration ? 'Superresolución IA ×2 · salida: ' + (data.idat ? data.width*2 : restoredBitmap.width) + ' × ' + (data.idat ? data.height*2 : restoredBitmap.height) + ' px · ' + data.route + ' · ' + (data.processingMs / 1000).toFixed(1) + ' s de procesamiento. ' + (data.timing ? data.timing.blocks + ' bloques de ' + data.core + ' px · entrada GPU: ' + (data.uploadByTile ? 'por bloques' : 'foto completa') + ' · hilos lógicos informados: ' + (data.cpuThreads ?? 'sin dato') + ' · preparación y envío: ' + Math.round(data.timing.uploadMs) + ' ms · llamada al modelo: ' + Math.round(data.timing.runMs) + ' ms · composición y sincronización: ' + Math.round(data.timing.finishMs) + ' ms · PNG: ' + Math.round(data.timing.pngMs) + ' ms · descansos: ' + Math.round(data.timing.restMs) + ' ms.' : '') : data.duration !== undefined ? 'Nitidez en ' + data.route + ' · ' + data.duration + ' ms · entrada: ' + data.width + ' × ' + data.height + ' px.' : 'Modelo ejecutado en ' + data.route + ' · primer bloque: ' + data.firstTileMs + ' ms · bloque: ' + data.core + ' px · entrada de IA: ' + data.width + ' × ' + data.height + ' px.';
+      restoreStatus.textContent = enlargedRestoration
+        ? 'Superresolución IA ×2 · salida: ' + (data.idat ? data.width*2 : restoredBitmap.width) + ' × ' + (data.idat ? data.height*2 : restoredBitmap.height) + ' px · ' + data.route + ' · ' + (data.processingMs / 1000).toFixed(1) + ' s de procesamiento. ' + (data.timing ? data.timing.blocks + ' bloques de ' + data.core + ' px · entrada GPU: ' + (data.uploadByTile ? 'por bloques' : 'foto completa') + ' · hilos lógicos informados: ' + (data.cpuThreads ?? 'sin dato') + ' · preparación y envío: ' + Math.round(data.timing.uploadMs) + ' ms · llamada al modelo: ' + Math.round(data.timing.runMs) + ' ms · composición y sincronización: ' + Math.round(data.timing.finishMs) + ' ms · PNG: ' + Math.round(data.timing.pngMs) + ' ms · descansos: ' + Math.round(data.timing.restMs) + ' ms.' : '')
+        : data.facesCount !== undefined
+          ? data.facesCount + (data.facesCount === 1 ? ' rostro restaurado' : ' rostros restaurados') + ' · ' + data.route + ' · ' + (data.duration / 1000).toFixed(1) + ' s · ' + data.width + ' × ' + data.height + ' px · Ajustá Intensidad para equilibrar detalle y textura original.'
+          : data.duration !== undefined
+            ? 'Nitidez en ' + data.route + ' · ' + data.duration + ' ms · entrada: ' + data.width + ' × ' + data.height + ' px.'
+            : 'Modelo ejecutado en ' + data.route + ' · primer bloque: ' + data.firstTileMs + ' ms · bloque: ' + data.core + ' px · entrada de IA: ' + data.width + ' × ' + data.height + ' px.';
       restoreStatus.textContent += ' · Para mejorar otra vez, ejecutá el modelo sobre este resultado; no hace falta descargarlo.';
       if (data.hybrid) {
         if (!enlargedRestoration) restoreStatus.textContent = 'Restauración · ' + (data.processingMs/1000).toFixed(1) + ' s · bloques de ' + data.core + ' px.';
@@ -5027,7 +5060,7 @@ async function finishRestoration(continueEditing) {
   try{
     const blob=await restoredPhotoBlob();
     if(continueEditing) setWorkingPhoto(blob,'Foto restaurada',true);
-    else await downloadEdit(blob,blob.name || (enlargedRestoration ? 'foto-superresolucion-x2.png' : 'foto-mejorada.png'));
+    else await downloadEdit(blob,blob.name || (restoreDraftData?.variant === 'faces' ? 'foto-rostros-mejorados.png' : enlargedRestoration ? 'foto-superresolucion-x2.png' : 'foto-mejorada.png'));
   }catch(error){restoreStatus.textContent='No se pudo guardar el resultado. '+error.message;}
   finally{busy(false);}
 }
@@ -6341,6 +6374,7 @@ async function recoverWork(draft) {
       if (draft.restoration) {
         const {data,photo,variant,showImproved,strength}=draft.restoration;
         restoreMode.value=variant;
+        syncHybridOption();
         await showRestoration(data,photo,variant,showImproved,strength);
       }
     }
