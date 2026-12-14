@@ -6,7 +6,7 @@ const assets=['./','./index.html','./model-cache.js','./storage-protection.js',
 const scope=new URL(self.registration.scope);
 const optionalAssets=['./resolution-controls.js'];
 const shellPrefix='agarsito-shell-'+scope.pathname+'-';
-const shellName=shellPrefix+'v6';
+const shellName=shellPrefix+'v7';
 const shellPaths=new Set([...assets,...optionalAssets].map(path=>new URL(path,scope).pathname));
 self.addEventListener('install',event=>event.waitUntil((async()=>{
   try{

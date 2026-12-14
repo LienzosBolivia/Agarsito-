@@ -11,7 +11,7 @@
 <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
 <script src="./model-cache.js?v=1"></script>
 <script src="./storage-protection.js?v=1"></script>
-<script src="./slider-hold.js?v=5"></script>
+<script src="./slider-hold.js?v=6"></script>
 <script src="./frame-geometry.js?v=1"></script>
 <script>
 // Enable shared-memory WASM on next reload; never interrupt a live edit.
@@ -74,17 +74,25 @@ main.agarsito-editor {width:min(1440px,100%);max-width:none;height:100dvh;margin
 .editor-panel p {font-size:.83rem;line-height:1.34;margin:.45rem 0;color:#435950;overflow-wrap:anywhere}
 .editor-panel button,.editor-footer button,.editor-header button {font-size:.83rem;padding:.55rem .72rem;border-radius:8px;margin:.12rem .12rem .12rem 0}
 .editor-panel input:not([type=range]):not([type=checkbox]),.editor-panel select {font:inherit;font-size:.85rem;margin:.25rem 0 .5rem;max-width:100%}
-.editor-panel input[type=range] {height:40px;margin:0 0 .3rem}
+.editor-panel input[type=range] {height:44px;margin:0 0 .35rem;padding:0 4px;box-sizing:border-box;border-radius:10px}
 .editor-panel input[type=checkbox] {display:inline;vertical-align:middle;margin:0 .35rem 0 0;accent-color:#244e3e}
-.editor-panel label {font-size:.85rem}
+.editor-panel label {font-size:.85rem;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 .editor-panel details {font-size:.9rem;margin:.5rem 0}
 .editor-panel summary {cursor:pointer;color:#234b3b}
 .editor-footer {min-height:36px}
 .editor-footer div {display:flex;flex-wrap:wrap;gap:5px}
-.agarsito-editor input[type=range] {touch-action:pan-y;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
-.agarsito-editor input[type=range][data-slider-locked=true] {opacity:.55;cursor:default}
-.agarsito-editor input[type=range][data-slider-holding=true] {outline:2px dashed #b07a23;outline-offset:2px;border-radius:8px}
-.agarsito-editor input[type=range][data-slider-locked=false] {outline:2px solid #398763;outline-offset:2px;border-radius:8px}
+.agarsito-editor input[type=range] {touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;transition:opacity .12s ease,box-shadow .12s ease}
+.agarsito-editor input[type=range][data-slider-locked=true] {opacity:.58;cursor:default}
+.agarsito-editor input[type=range][data-slider-holding=true] {opacity:1;box-shadow:inset 0 0 0 2px #c6861c;background:linear-gradient(90deg,rgba(214,151,40,.36) calc(var(--hold-progress,0)*100%),rgba(214,151,40,.08) 0)}
+.agarsito-editor input[type=range][data-slider-locked=false] {opacity:1;cursor:ew-resize;box-shadow:inset 0 0 0 2px #2f855a;background:rgba(47,133,90,.12)}
+.agarsito-editor input[type=range][data-slider-locked=false]::-webkit-slider-runnable-track {background:#94cbb0}
+.agarsito-editor input[type=range][data-slider-locked=false]::-webkit-slider-thumb {background:#1e6f49;box-shadow:0 0 0 2px #fff,0 0 0 4px #2f855a}
+.agarsito-editor input[type=range][data-slider-locked=false]::-moz-range-track {background:#94cbb0}
+.agarsito-editor input[type=range][data-slider-locked=false]::-moz-range-thumb {background:#1e6f49;box-shadow:0 0 0 2px #fff,0 0 0 4px #2f855a}
+.agarsito-editor label[data-slider-label-state=holding] {color:#945f08;font-weight:600}
+.agarsito-editor label[data-slider-label-badge=holding]::after {content:' · Manteniendo…';font-weight:600;color:#945f08}
+.agarsito-editor label[data-slider-label-state=unlocked] {color:#1e6f49;font-weight:600}
+.agarsito-editor label[data-slider-label-badge=unlocked]::after {content:' · Desbloqueada';font-weight:600;color:#1e6f49}
 #slider-help {flex-basis:100%;font-size:.75rem}
 .editor-footer p {font-size:.77rem;color:#435950;margin:0;max-width:100%;overflow-wrap:anywhere}
 .editor-footer button:last-child,.editor-header button {background:#dce9df;color:#214336}
@@ -5646,16 +5654,10 @@ exportWorkspace.textContent = 'Descargar';
 exportWorkspace.title='PNG optimizado sin pérdida: conserva resolución, transparencia y píxeles.';
 const sliderHelp=document.createElement('p');
 sliderHelp.id='slider-help';sliderHelp.setAttribute('role','status');
-const directSliderLabel=document.createElement('label');
-directSliderLabel.style.cssText='display:flex;align-items:center;gap:.4rem;font-size:.8rem';
-const directSliderMode=document.createElement('input');
-directSliderMode.type='checkbox';directSliderMode.id='direct-slider-mode';
-directSliderMode.style.cssText='display:inline;margin:0';
-directSliderLabel.append(directSliderMode,document.createTextNode('Usar barras sin bloqueo'));
 const workspaceStatus = document.createElement('p');
 workspaceStatus.setAttribute('role','status');
 actions.append(undoWorkspace,redoWorkspace,saveWorkspace,exportWorkspace);
-footer.append(actions,workspaceStatus,directSliderLabel,sliderHelp);
+footer.append(actions,workspaceStatus,sliderHelp);
 
 const fineControls = fine.closest('p');
 const portraitHelp = cutBirefnet.nextElementSibling;
@@ -6000,12 +6002,7 @@ sliderHoldControls=installSliderHoldControls(editor,{
   onEnd:()=>{activeRangeGesture=null;saveLatestWork();},
   announce:message=>{sliderHelp.textContent=message;}
 });
-try{directSliderMode.checked=localStorage.getItem('agarsito-direct-sliders')==='1';}catch{}
-sliderHoldControls.setDirectMode(directSliderMode.checked);
-directSliderMode.onchange=()=>{
-  sliderHoldControls.setDirectMode(directSliderMode.checked);
-  try{localStorage.setItem('agarsito-direct-sliders',directSliderMode.checked?'1':'0');}catch{}
-};
+try{localStorage.removeItem('agarsito-direct-sliders');}catch{}
 editor.addEventListener('change',event=>{
   if(event.target?.matches?.('input[type="range"]'))extendSizeRange(event.target);
 },true);
