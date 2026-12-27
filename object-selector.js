@@ -5,7 +5,7 @@ panel.innerHTML=`<h2>Seleccionar objeto con IA</h2>
 <button id="object-area">Delimitar con pincel</button>
 <button id="object-start">Cargar modelo IA</button>
 <label>Tipo de toque <select id="object-mode"><option value="1" selected>Incluir</option><option value="0">Excluir</option><option value="paint">Pincel · zona permitida</option><option value="erase">Pincel · borrar zona</option><option value="manual">Pincel de recorte manual · sin IA</option><option value="manual-erase">Borrar recorte manual · sin IA</option><option value="visible">Seleccionar todo sin transparencia</option><option value="direct-erase">Borrador directo · transparente</option><option value="blend">Integrar unión · pincel suave</option></select></label>
-<p>Con el pincel de recorte manual, todo lo pintado se selecciona directamente, sin cargar la IA.</p>
+<p>Con el pincel de recorte manual, todo lo pintado se selecciona directamente, sin cargar la IA. Para pintar: tocá dos veces rápido en el mismo punto y mantené sin soltar (así podés hacer zoom con dos dedos).</p>
 <label>Tamaño de pincel <input id="object-brush" type="range" min="1" max="30" value="8"> %</label>
 <button id="object-clear-area" disabled>Quitar límite de área</button>
 <p>Pintá toda la zona permitida (por ejemplo, el traje). Después elegí Incluir y tocá el objeto: la IA seleccionará solamente dentro de lo pintado. Azul: área permitida. Verde: selección final.</p>
@@ -27,7 +27,7 @@ overlay.style.cssText='position:absolute;inset:0;pointer-events:none;z-index:3;d
 const canvas=document.createElement('canvas');
 canvas.id='object-canvas';canvas.setAttribute('aria-label','Selección con IA sobre la imagen principal');
 canvas.style.cssText='position:absolute;display:block;touch-action:none;cursor:crosshair;pointer-events:auto;background:transparent';
-overlay.append(canvas);stage.append(overlay);
+overlay.append(canvas);(globalThis.stageCanvasWrap || stage).append(overlay);
 const ctx=canvas.getContext('2d');
 const area=new OffscreenCanvas(1,1),areaCtx=area.getContext('2d',{willReadFrequently:true});
 const manualCanvas=new OffscreenCanvas(1,1),manualCtx=manualCanvas.getContext('2d',{willReadFrequently:true});
@@ -54,9 +54,11 @@ async function exportMask(override,allowEmpty=false){
  let exportWorker,exportUrl;
  let png;
  try{
-  const photo=image.tagName==='IMG'
-   ? await (await fetch(image.currentSrc || image.src)).blob()
-   : await new Promise((resolve,reject)=>image.toBlob(blob=>blob?resolve(blob):reject(Error('No se pudo leer la imagen activa.')),'image/png'));
+  const photo=typeof globalThis.activeStageFullBlob==='function'
+   ? await globalThis.activeStageFullBlob()
+   : image.tagName==='IMG'
+    ? await (await fetch(image.currentSrc || image.src)).blob()
+    : await new Promise((resolve,reject)=>image.toBlob(blob=>blob?resolve(blob):reject(Error('No se pudo leer la imagen activa.')),'image/png'));
   if(version!==requestVersion)return;
   exportUrl=URL.createObjectURL(new Blob([modelWorkerCode('restore-worker')],{type:'text/javascript'}));
   exportWorker=new Worker(exportUrl,{type:'module'});
@@ -168,16 +170,18 @@ function paint(event){
  if(lastBrush){areaCtx.beginPath();areaCtx.moveTo(lastBrush.x,lastBrush.y);areaCtx.lineTo(p.x,p.y);areaCtx.stroke();}
  areaCtx.beginPath();areaCtx.arc(p.x,p.y,radius,0,Math.PI*2);areaCtx.fill();lastBrush=p;hasArea=true;clearDownload();draw();
 }
-canvas.onpointerdown=event=>{
- if(busySelection||editorBusy||!image||drawing)return;
- if(!sameSource()){el('status').textContent='La foto activa cambió. Pulsá Preparar foto activa.';return;}
- if(['direct-erase','blend'].includes(el('mode').value)){
-  rememberWorkspaceChange();retouchPoints=[];event.preventDefault();canvas.setPointerCapture(event.pointerId);drawing=true;lock(false);paint(event);return;
+const BRUSH_MODES=['paint','erase','manual','manual-erase','direct-erase','blend'];
+function beginBrushStroke(event){
+ if(busySelection||editorBusy||!image||drawing)return false;
+ if(!sameSource()){el('status').textContent='La foto activa cambió. Pulsá Preparar foto activa.';return false;}
+ const mode=el('mode').value;
+ if(['direct-erase','blend'].includes(mode)){
+  rememberWorkspaceChange();retouchPoints=[];event.preventDefault?.();canvas.setPointerCapture?.(event.pointerId);drawing=true;lock(false);paint(event);return true;
  }
- if(['paint','erase','manual','manual-erase'].includes(el('mode').value)){
-  if(el('mode').value==='erase'&&!hasArea)return;
+ if(['paint','erase','manual','manual-erase'].includes(mode)){
+  if(mode==='erase'&&!hasArea)return false;
   beginSelectionAction();
-  if(['manual','manual-erase'].includes(el('mode').value)){
+  if(['manual','manual-erase'].includes(mode)){
    const previous=selectedMask();manualCanvas.width=canvas.width;manualCanvas.height=canvas.height;
    if(previous){
     const m=new OffscreenCanvas(previous.width,previous.height),mc=m.getContext('2d'),pixels=mc.createImageData(previous.width,previous.height);
@@ -186,17 +190,41 @@ canvas.onpointerdown=event=>{
    }
    inverted=false;el('invert').checked=false;hasArea=false;areaCtx.clearRect(0,0,area.width,area.height);points=[];
   }
-  event.preventDefault();canvas.setPointerCapture(event.pointerId);drawing=true;lastBrush=undefined;lock(false);paint(event);
- }else selectPoint(event);
-};
-canvas.onpointermove=event=>{if(drawing)paint(event);};
+  event.preventDefault?.();canvas.setPointerCapture?.(event.pointerId);drawing=true;lastBrush=undefined;lock(false);paint(event);return true;
+ }
+ return false;
+}
 async function finishBrush(){
  if(!drawing)return;
  if(['direct-erase','blend'].includes(el('mode').value)){drawing=false;await applyRetouchStroke();return;}
  drawing=false;lastBrush=undefined;manualCanvas.width=manualCanvas.height=1;commitSelectionAction();lock(true);
  try{await exportMask();el('status').textContent=['manual','manual-erase'].includes(el('mode').value)?'Recorte manual listo. Podés seguir pintando, guardar coordenadas o descargar el PNG.':loadingModel?'Área delimitada. La IA sigue cargando; podés seguir pintando.':modelReady?'Área delimitada. Elegí Incluir y tocá el objeto dentro de la zona azul.':'Área delimitada. Cargá el modelo IA cuando quieras.';}catch(e){fail(e);}finally{lock(false);}
 }
-canvas.onpointerup=finishBrush;canvas.onpointercancel=finishBrush;canvas.onlostpointercapture=finishBrush;
+if(typeof globalThis.attachDoubleTapBrush==='function'){
+ globalThis.attachDoubleTapBrush(canvas,{
+  stage,
+  getExternalPointerCount:()=>globalThis.stageViewport?.getPointerCount?.() || 0,
+  getZoom:()=>globalThis.stageViewport?.getState?.().zoom || 1,
+  isBrushMode:()=>BRUSH_MODES.includes(el('mode').value),
+  canStart:()=>!busySelection && !editorBusy && !!image && !globalThis.showingBefore && sameSource(),
+  onStrokeStart:event=>beginBrushStroke(event),
+  onStrokeMove:event=>{if(drawing)paint(event);},
+  onStrokeEnd:()=>finishBrush(),
+  onSingleTap:event=>selectPoint(event),
+  onBrushStateChange:active=>globalThis.setStageBrushActive?.(active),
+  onHint:msg=>{el('status').textContent=msg;globalThis.showStageHint?.(msg);}
+ });
+}else{
+ canvas.onpointerdown=event=>{
+  if(BRUSH_MODES.includes(el('mode').value))beginBrushStroke(event);
+  else if(!busySelection&&!editorBusy&&image&&!drawing){
+   if(!sameSource()){el('status').textContent='La foto activa cambió. Pulsá Preparar foto activa.';return;}
+   selectPoint(event);
+  }
+ };
+ canvas.onpointermove=event=>{if(drawing)paint(event);};
+ canvas.onpointerup=finishBrush;canvas.onpointercancel=finishBrush;canvas.onlostpointercapture=finishBrush;
+}
 el('clear-area').onclick=async()=>{if(busySelection)return;beginSelectionAction();hasArea=false;areaCtx.clearRect(0,0,area.width,area.height);commitSelectionAction();draw();lock(true);try{await exportMask();el('status').textContent='Límite eliminado.';}catch(e){fail(e);}finally{lock(false);}};
 el('delete').onclick=async()=>{
  if(busySelection||editorBusy||drawing||!image||!sameSource())return;
@@ -219,7 +247,7 @@ el('reset').onclick=()=>{if(busySelection)return;beginSelectionAction();inverted
 function mainImage(){
  const view=stage.querySelector('.stage-view.is-active');
  if(!view)return;
- const candidate=view.tagName==='CANVAS' ? view : view.querySelector('img');
+ const candidate=(view.tagName==='CANVAS' || view.tagName==='IMG') ? view : view.querySelector('img');
  return candidate && (candidate.naturalWidth || candidate.width)>0 ? candidate : undefined;
 }
 function imageWidth(){return image?.naturalWidth || image?.width || 0;}
@@ -228,13 +256,17 @@ function sourceKey(node){return node?.currentSrc || node?.src || '';}
 function activePhotoIdentity(){return cutoutBlob || workingPhoto;}
 function sameSource(){return image===mainImage() && imageKey===sourceKey(image) && photo===activePhotoIdentity();}
 function positionOverlay(){
- if(!image || workspaceTab!=='cut'){overlay.style.display='none';return;}
- const bounds=image.getBoundingClientRect(),parent=stage.getBoundingClientRect();
+ if(!image || workspaceTab!=='cut' || globalThis.showingBefore){overlay.style.display='none';return;}
+ const parentEl=overlay.parentElement || stage;
+ const bounds=image.getBoundingClientRect(),parent=parentEl.getBoundingClientRect();
  if(!bounds.width||!bounds.height){overlay.style.display='none';return;}
- const scale=Math.min(bounds.width/imageWidth(),bounds.height/imageHeight()),width=imageWidth()*scale,height=imageHeight()*scale;
- const r={left:bounds.left+(bounds.width-width)/2,top:bounds.top+(bounds.height-height)/2,width,height};
+ const zoom=globalThis.stageViewport?.getState?.().zoom || 1;
+ const bw=bounds.width/zoom,bh=bounds.height/zoom;
+ const scale=Math.min(bw/imageWidth(),bh/imageHeight()),width=imageWidth()*scale,height=imageHeight()*scale;
+ const left=(bounds.left-parent.left)/zoom+(bw-width)/2-(parentEl.clientLeft || 0);
+ const top=(bounds.top-parent.top)/zoom+(bh-height)/2-(parentEl.clientTop || 0);
  overlay.style.display='block';
- Object.assign(canvas.style,{left:(r.left-parent.left-stage.clientLeft)+'px',top:(r.top-parent.top-stage.clientTop)+'px',width:r.width+'px',height:r.height+'px'});
+ Object.assign(canvas.style,{left:left+'px',top:top+'px',width:width+'px',height:height+'px'});
 }
 function releaseSelection(message='Selección finalizada. Memoria del selector liberada.'){
  requestVersion++;stopSam();image=photo=imageKey=mask=pendingExclusion=undefined;
@@ -391,7 +423,9 @@ async function applyRetouchStroke(){
  let task,url;
  lock(true);busy(true);
  try{
-  const photo=image.tagName==='IMG' ? await (await fetch(image.currentSrc || image.src)).blob() : await new Promise(resolve=>image.toBlob(resolve,'image/png'));
+  const photo=typeof globalThis.activeStageFullBlob==='function'
+   ? await globalThis.activeStageFullBlob()
+   : image.tagName==='IMG' ? await (await fetch(image.currentSrc || image.src)).blob() : await new Promise(resolve=>image.toBlob(resolve,'image/png'));
   url=URL.createObjectURL(new Blob([modelWorkerCode('restore-worker')],{type:'text/javascript'}));task=new Worker(url,{type:'module'});
   const {png}=await new Promise((resolve,reject)=>{
    task.onmessage=({data})=>data.png?resolve(data):reject(Error(data.error||'No se pudo aplicar el pincel.'));
