@@ -11,6 +11,7 @@ function loadHistoryStore() {
     Set,
     Array,
     ArrayBuffer,
+    Uint8Array,
     Object,
     Date,
     Promise,
@@ -22,7 +23,11 @@ function loadHistoryStore() {
   });
   ctx.globalThis = ctx;
   vm.runInContext(fs.readFileSync('history-store.js', 'utf8'), ctx);
-  return ctx.createPersistentHistoryStore;
+  return {
+    createPersistentHistoryStore: ctx.createPersistentHistoryStore,
+    packIdbValue: ctx.packIdbValue,
+    unpackIdbValue: ctx.unpackIdbValue,
+  };
 }
 
 function makeMockIdb({ quotaThreshold = Infinity } = {}) {
@@ -110,7 +115,7 @@ function makeMockIdb({ quotaThreshold = Infinity } = {}) {
 }
 
 test('30-step save/load round-trip deduplicates shared Blobs and cleans orphans', async () => {
-  const createPersistentHistoryStore = loadHistoryStore();
+  const { createPersistentHistoryStore } = loadHistoryStore();
   const { db, stores } = makeMockIdb();
   const store = createPersistentHistoryStore({ getDatabase: async () => db, maxEntries: 30 });
 
@@ -132,6 +137,9 @@ test('30-step save/load round-trip deduplicates shared Blobs and cleans orphans'
   assert.equal(result.savedCount, 31);
   assert.equal(result.blobCount, 1);
   assert.equal(stores.historyBlobs.size, 1, 'Shared Blob across 31 snapshots must be stored once');
+  const rawStored = [...stores.historyBlobs.values()][0];
+  assert.equal(rawStored.__agarsitoBin, 1, 'Blobs must be stored as WebKit-safe Uint8Array envelopes');
+  assert.ok(rawStored.bytes instanceof Uint8Array);
 
   // Fresh store instance simulating full page reload
   const reloadedStore = createPersistentHistoryStore({ getDatabase: async () => db, maxEntries: 30 });
@@ -156,7 +164,7 @@ test('30-step save/load round-trip deduplicates shared Blobs and cleans orphans'
 });
 
 test('QuotaExceededError trims oldest past entries while keeping current and recent undo steps', async () => {
-  const createPersistentHistoryStore = loadHistoryStore();
+  const { createPersistentHistoryStore } = loadHistoryStore();
   const { db } = makeMockIdb({ quotaThreshold: 6 });
   const store = createPersistentHistoryStore({ getDatabase: async () => db, maxEntries: 30 });
 
@@ -173,7 +181,7 @@ test('QuotaExceededError trims oldest past entries while keeping current and rec
 });
 
 test('coalesced writes serialize cleanly and persist latest state', async () => {
-  const createPersistentHistoryStore = loadHistoryStore();
+  const { createPersistentHistoryStore } = loadHistoryStore();
   const { db } = makeMockIdb();
   const store = createPersistentHistoryStore({ getDatabase: async () => db, maxEntries: 30 });
   const photo = new Blob(['img']);
@@ -187,4 +195,84 @@ test('coalesced writes serialize cleanly and persist latest state', async () => 
   const loaded = await store.load();
   assert.equal(loaded.current.colors[0], '3');
   assert.equal(loaded.past.length, 2);
+});
+
+test('packIdbValue and unpackIdbValue preserve Blob/File name and strip non-cloneable fields', async () => {
+  const { packIdbValue, unpackIdbValue } = loadHistoryStore();
+  const named = new Blob(['hello-ios'], { type: 'image/jpeg' });
+  Object.defineProperty(named, 'name', { value: 'retrato.jpg' });
+
+  const packed = await packIdbValue({
+    photo: named,
+    samePhoto: named,
+    fn: () => {},
+    nested: [{ ok: true, count: 3 }],
+  });
+  assert.equal(packed.photo.__agarsitoBin, 1);
+  assert.equal(packed.photo.name, 'retrato.jpg');
+  assert.equal(packed.photo.type, 'image/jpeg');
+  assert.equal(packed.photo, packed.samePhoto, 'Shared Blob should pack once');
+  assert.equal(Object.prototype.hasOwnProperty.call(packed, 'fn'), false);
+
+  const unpacked = unpackIdbValue(packed);
+  assert.equal(unpacked.photo.type, 'image/jpeg');
+  assert.equal(unpacked.photo.name, 'retrato.jpg');
+  assert.equal(await unpacked.photo.text(), 'hello-ios');
+  assert.equal(unpacked.photo, unpacked.samePhoto, 'Shared packed envelope should unpack to same Blob');
+  assert.equal(unpacked.nested[0].count, 3);
+});
+
+test('legacy raw Blob entries still load cleanly and InvalidStateError retries via resetDatabase', async () => {
+  const { createPersistentHistoryStore } = loadHistoryStore();
+  const { db, stores } = makeMockIdb();
+
+  // Seed a legacy raw Blob record directly
+  const legacyBlob = new Blob(['legacy-raw'], { type: 'image/png' });
+  stores.historyBlobs.set('b_legacy_1', legacyBlob);
+  stores.drafts.set('history-v1', {
+    version: 1,
+    current: { photo: { __agarsitoBlobRef: 'b_legacy_1' }, colors: ['0', '0', '0'] },
+    past: [],
+    future: [],
+  });
+
+  let resets = 0;
+  let failOnce = true;
+  const flakyDb = {
+    objectStoreNames: db.objectStoreNames,
+    transaction(names, mode) {
+      if (failOnce) {
+        failOnce = false;
+        const err = new Error('Connection closed');
+        err.name = 'InvalidStateError';
+        throw err;
+      }
+      return db.transaction(names, mode);
+    },
+  };
+
+  const store = createPersistentHistoryStore({
+    getDatabase: async () => (resets > 0 ? db : flakyDb),
+    resetDatabase: () => { resets++; },
+    maxEntries: 30,
+  });
+
+  const loaded = await store.load();
+  assert.equal(resets, 1, 'Should reset DB and retry once on InvalidStateError');
+  assert.equal(await loaded.current.photo.text(), 'legacy-raw');
+
+  // Verify save also recovers from InvalidStateError
+  failOnce = true;
+  let saveResets = 0;
+  const saveStore = createPersistentHistoryStore({
+    getDatabase: async () => (saveResets > 0 ? db : flakyDb),
+    resetDatabase: () => { saveResets++; },
+    maxEntries: 30,
+  });
+  const photo = new Blob(['after-reset'], { type: 'image/png' });
+  await saveStore.save({ current: { photo, colors: ['5', '0', '0'] }, past: [], future: [] });
+  assert.equal(saveResets, 1);
+  const reloaded = await saveStore.load();
+  assert.equal(reloaded.current.colors[0], '5');
+  assert.equal(await reloaded.current.photo.text(), 'after-reset');
 });

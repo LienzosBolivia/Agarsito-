@@ -15,7 +15,9 @@
 <script src="./frame-geometry.js?v=2"></script>
 <script src="./stage-viewport.js?v=1"></script>
 <script src="./brush-gesture.js?v=1"></script>
-<script src="./history-store.js?v=1"></script>
+<script src="./history-store.js?v=2"></script>
+<script src="./interpolation-blend.js?v=1"></script>
+<script src="./auto-frame.js?v=1"></script>
 <script>
 // Enable shared-memory WASM on next reload; never interrupt a live edit.
 if('serviceWorker' in navigator && window.isSecureContext){
@@ -65,10 +67,11 @@ main.agarsito-editor {width:100%;max-width:100vw;height:100dvh;margin:0;padding:
 .editor-storage-menu {position:static;flex:0 0 auto;margin:0}
 .editor-storage-menu > summary {list-style:none;font-size:.75rem;font-weight:600;padding:.43rem .52rem;border-radius:7px;background:rgba(255,255,255,.08);color:#d7e3dc;cursor:pointer;white-space:nowrap;border:1px solid rgba(255,255,255,.12);user-select:none}
 .editor-storage-menu > summary::-webkit-details-marker {display:none}
+.editor-storage-menu > summary.has-warning {background:#7c4d0e;color:#ffefc9;border-color:#d69728}
 .editor-storage-popover {position:absolute;right:8px;top:calc(100% + 4px);width:min(320px,calc(100vw - 16px));padding:10px 12px;border-radius:10px;background:#f8faf6;color:#1b2c25;border:1px solid #c5d4c9;box-shadow:0 12px 32px rgba(0,0,0,.38);z-index:40;font-size:.78rem;line-height:1.4;box-sizing:border-box}
 .editor-storage-popover p {margin:0 0 8px;color:#395047}
 .editor-storage-popover button {background:#244e3e;color:#fff;border:0;width:100%}
-.editor-storage-notice {position:absolute;left:8px;right:8px;top:calc(100% + 4px);padding:6px 10px;border-radius:8px;background:#3a2711;color:#ffebc6;border:1px solid #8a5c1d;font-size:.74rem;margin:0;z-index:35;box-shadow:0 6px 18px rgba(0,0,0,.35)}
+.editor-storage-notice {position:static;padding:7px 9px;border-radius:8px;background:#fff4e0;color:#5a370a;border:1px solid #d49b3c;font-size:.74rem;line-height:1.35;margin:6px 0 0;box-shadow:none}
 .editor-body {display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto;gap:0;width:100%;min-width:0;min-height:0;overflow:hidden}
 .editor-stage {--stage-height:360px;width:100%;min-width:0;min-height:0;overflow:hidden;display:flex;align-items:center;justify-content:center;position:relative;border:0;border-radius:0;background:#0f1513;color:#dbe5de;touch-action:none;user-select:none;-webkit-user-select:none}
 .stage-viewport {position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none}
@@ -80,6 +83,15 @@ main.agarsito-editor {width:100%;max-width:100vw;height:100dvh;margin:0;padding:
 .editor-stage #cutout-stage,.editor-stage #composition-stage {width:max-content;max-width:100%;margin:auto;position:relative}
 .stage-brush-layer {position:absolute;inset:0;pointer-events:none;z-index:4}
 .stage-brush-layer > canvas {position:absolute;display:block;pointer-events:auto;touch-action:none;cursor:crosshair;background:transparent}
+#interpolate-curtain {--split-pct:50%;position:absolute;pointer-events:none;z-index:6;overflow:hidden}
+.interpolate-divider {position:absolute;top:0;bottom:0;left:var(--split-pct);width:44px;transform:translateX(-50%);pointer-events:auto;touch-action:none;cursor:ew-resize;display:flex;align-items:center;justify-content:center}
+.interpolate-divider::before {content:'';position:absolute;top:0;bottom:0;left:50%;width:2px;transform:translateX(-50%);background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.55),0 0 10px rgba(0,0,0,.5)}
+.interpolate-handle {position:relative;width:38px;height:38px;border-radius:50%;background:rgba(15,24,20,.88);border:2px solid #fff;color:#fff;font-size:.7rem;font-weight:700;display:flex;align-items:center;justify-content:center;gap:2px;box-shadow:0 3px 12px rgba(0,0,0,.45);user-select:none;-webkit-user-select:none}
+.interpolate-tag-left,.interpolate-tag-right {position:absolute;top:10px;padding:3px 7px;border-radius:999px;background:rgba(15,24,20,.78);border:1px solid rgba(255,255,255,.22);color:#eef4f0;font-size:.66rem;font-weight:700;white-space:nowrap;pointer-events:none}
+.interpolate-tag-left {left:8px}
+.interpolate-tag-right {right:8px}
+.interpolate-base-picker {position:relative;display:inline-flex;align-items:center;justify-content:center;padding:.52rem .72rem;border-radius:8px;background:#dce7de;color:#214034;font-size:.82rem;font-weight:600;cursor:pointer;margin:.14rem .14rem .14rem 0;vertical-align:middle}
+.interpolate-base-picker input[type=file] {position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0;padding:0;cursor:pointer}
 .stage-hud {position:absolute;top:8px;left:50%;transform:translateX(-50%);z-index:20;display:flex;align-items:center;gap:3px;padding:3px 5px;border-radius:999px;background:rgba(15,24,20,.82);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.16);box-shadow:0 6px 20px rgba(0,0,0,.38);max-width:calc(100% - 12px);white-space:nowrap}
 .stage-hud button {display:inline-flex;align-items:center;gap:4px;font-size:.76rem;font-weight:600;padding:.4rem .58rem;border-radius:999px;background:rgba(255,255,255,.08);color:#eef4f0;border:0;margin:0;cursor:pointer;line-height:1.1;transition:background .15s ease,transform .1s ease}
 .stage-hud button:hover:not(:disabled) {background:rgba(255,255,255,.18)}
@@ -166,6 +178,14 @@ main.agarsito-editor {width:100%;max-width:100vw;height:100dvh;margin:0;padding:
 </select>
 <label for="print-orientation">Orientación</label>
 <select id="print-orientation"><option value="portrait">Vertical</option><option value="landscape">Horizontal</option></select>
+<label for="auto-frame-margin">Margen superior automático</label>
+<select id="auto-frame-margin">
+<option value="0.05">5 % (ajustado)</option>
+<option value="0.08" selected>8 % (recomendado)</option>
+<option value="0.12">12 % (holgado)</option>
+<option value="0.16">16 % (amplio)</option>
+</select>
+<button id="auto-frame" type="button">Encuadre automático (centrar persona)</button>
 <label for="frame-x">Posición horizontal <output id="frame-x-value">50 %</output></label>
 <input type="range" id="frame-x" min="0" max="100" step="0.5" value="50">
 <label for="frame-y">Posición vertical <output id="frame-y-value">50 %</output></label>
@@ -254,6 +274,22 @@ main.agarsito-editor {width:100%;max-width:100vw;height:100dvh;margin:0;padding:
 <button id="save-restore">Descargar resultado</button>
 <button id="use-restored">Usar restauración para seguir editando</button>
 </div>
+</section>
+<section id="interpolate-tools">
+<h2>Interpolación</h2>
+<p>Compará la imagen inicial con tu edición actual deslizando la barra vertical, o mezclá ambas imágenes para suavizar los cambios.</p>
+<label for="interpolate-strength">Mezcla hacia la edición actual <output id="interpolate-value">100 %</output></label>
+<input id="interpolate-strength" type="range" min="0" max="100" step="1" value="100">
+<div style="display:flex;justify-content:space-between;align-items:center;gap:.25rem;font-size:.75rem;margin-bottom:.5rem"><span>← 0 % Original</span><span>100 % Editada →</span></div>
+<p><label><input id="interpolate-split-toggle" type="checkbox" checked> Mostrar barra deslizante Antes / Después</label></p>
+<div>
+<button id="apply-interpolate" type="button" disabled>Aplicar mezcla</button>
+<button id="reset-interpolate" type="button">Restablecer 100 %</button>
+<label class="interpolate-base-picker">Cambiar imagen base<input id="interpolate-base-file" type="file" accept="image/*"></label>
+<button id="interpolate-base-reset" type="button" hidden>Usar original inicial</button>
+</div>
+<p id="interpolate-status" role="status"></p>
+<canvas id="interpolate-preview" aria-label="Vista previa de interpolación"></canvas>
 </section>
 <script id="restore-worker" type="text/plain">
 // Keep the learned convolutions. Reassemble the final CRD shuffle while writing
@@ -3180,7 +3216,7 @@ self.onmessage = async ({data: {cutout, background, strokes=[], original, genera
 };
 </script>
 <script id="model-worker" type="text/plain">
-self.onmessage = async ({data: {backend, photo, fineEdges, portrait, birefnet}}) => {
+self.onmessage = async ({data: {backend, photo, fineEdges, portrait, birefnet, maskOnly}}) => {
 const isGpu=backend==='webgpu';
 const birefnetSide=isGpu ? 768 : 512;
 const birefnetBase='https://huggingface.co/clevr-tools/birefnet-lite-web/resolve/f01535dcce4c28a8688ee631ca15719b779b3f86/';
@@ -3527,6 +3563,13 @@ try {
     input = undefined;
     await session.release();
     session = undefined;
+    if (maskOnly) {
+      const maskBytes = new Uint8Array(prior.length);
+      for (let i = 0; i < prior.length; i++) maskBytes[i] = Math.max(0, Math.min(255, Math.round(prior[i] * 255)));
+      if (bitmap) { bitmap.close(); bitmap = undefined; }
+      self.postMessage({ok: true, mask: maskBytes, maskWidth: side, maskHeight: side, message: 'Sujeto detectado.'}, [maskBytes.buffer]);
+      return;
+    }
     if(bitmap.width*bitmap.height>4000000 || Math.max(bitmap.width,bitmap.height)>4096){
       png=await exportLargeCutout(bitmap,alphaCanvas,guide,prior,side,fineEdges);
     }else{
@@ -3678,6 +3721,8 @@ const framePreview = document.querySelector('#frame-preview');
 const frameStatus = document.querySelector('#frame-status');
 const saveFrame = document.querySelector('#save-frame');
 const applyFrame = document.querySelector('#apply-frame');
+const autoFrameButton = document.querySelector('#auto-frame');
+const autoFrameMargin = document.querySelector('#auto-frame-margin');
 let frameImage, frameRequest = 0, frameFill, frameGeometry;
 
 function cropBox(width, height, ratioWidth, ratioHeight, x, y, zoom = 1, expand = 0) {
@@ -3758,6 +3803,8 @@ function showFramePreview() {
   completeTransparency.disabled=editorBusy || !known.width || !known.height;
   frameX.disabled = frameY.disabled = editorBusy;
   orientation.disabled=editorBusy || format.value==='original';
+  if (autoFrameButton) autoFrameButton.disabled = editorBusy || !frameImage;
+  if (autoFrameMargin) autoFrameMargin.disabled = editorBusy;
   for (const slider of [frameX,frameY]) document.querySelector('#'+slider.id+'-value').textContent = slider.value+' %';
   const size=Number(frameSize.value);
   const sizeLabel=size<0?'Zoom '+Number((100-size).toFixed(2))+' %':size>0?'Ampliación +'+Number(size.toFixed(2))+' %':'Sin ajuste';
@@ -3807,10 +3854,11 @@ function sliderFloor(input) {
   const step=Number(input.step)||1;
   if (['frame-size','frame-rotation','frame-x','frame-y','mesh-shift-x','mesh-shift-y','edit-light','edit-temp'].includes(input.id)) return -Number.MAX_SAFE_INTEGER;
   if (input.id==='edit-sat') return -100; // zero chroma is the meaningful lower bound
-  if (input.id==='restore-strength') return 0;
+  if (input.id==='restore-strength' || input.id==='interpolate-strength') return 0;
   return step;
 }
 function extendSizeRange(input) {
+  if (input.id==='interpolate-strength') return;
   const value=Number(input.value), min=Number(input.min), max=Number(input.max), step=Number(input.step)||1;
   const floor=sliderFloor(input), limit=Number.MAX_SAFE_INTEGER;
   const round=n=>Number(n.toFixed(8));
@@ -5481,6 +5529,9 @@ function busy(value) {
   cut.disabled = value || !workingPhoto;
   cutCpu.disabled = cut.disabled;
   cutPortrait.disabled = cutBirefnet.disabled = cut.disabled;
+  if (autoFrameButton) autoFrameButton.disabled = value || !frameImage;
+  if (autoFrameMargin) autoFrameMargin.disabled = value;
+  if (typeof refreshInterpolateControls === 'function') refreshInterpolateControls();
 }
 picker.onchange = () => {
   const file=picker.files[0];
@@ -5494,6 +5545,7 @@ picker.onchange = () => {
   background.value='';
   if (typeof setInitialPhoto === 'function') setInitialPhoto(file);
   if (typeof setShowingBefore === 'function') setShowingBefore(false);
+  if (typeof resetInterpolateState === 'function') resetInterpolateState();
   globalThis.stageViewport?.reset?.();
   setWorkingPhoto(file,file.name || 'Foto original');
   selectWorkspaceTool('frame');
@@ -5638,6 +5690,136 @@ function runModel(backend, note = '', photo, portrait = false, birefnet = false)
   } catch (error) {
     finish({message: error.message});
   }
+}
+async function readAlphaMaskFromBlob(blob, maxSide = 320) {
+  const bitmap = await createImageBitmap(blob);
+  try {
+    const scale = Math.min(1, maxSide / Math.max(1, bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    const data = ctx.getImageData(0, 0, width, height).data;
+    const alpha = new Uint8Array(width * height);
+    let transparentCount = 0;
+    for (let i = 0; i < alpha.length; i++) {
+      const a = data[4 * i + 3];
+      alpha[i] = a;
+      if (a < 240) transparentCount++;
+    }
+    return { mask: alpha, maskWidth: width, maskHeight: height, hasTransparency: transparentCount > alpha.length * 0.01 };
+  } finally {
+    bitmap.close();
+  }
+}
+async function runMaskOnlyWorker(photo, backend = 'wasm') {
+  const code = modelWorkerCode('model-worker');
+  const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+  let worker, timeout;
+  try {
+    worker = new Worker(url, { type: 'module' });
+    return await new Promise((resolve, reject) => {
+      timeout = setTimeout(() => reject(Error('La detección automática superó el tiempo límite.')), backend === 'webgpu' ? 45000 : 90000);
+      worker.onmessage = ({ data }) => {
+        if (consumeModelStorage(data)) return;
+        if (data.phase) {
+          frameStatus.textContent = data.phase;
+          workspaceStatus.textContent = data.phase;
+          return;
+        }
+        clearTimeout(timeout);
+        if (data.ok && data.mask) resolve(data);
+        else reject(Error(data.message || 'No se pudo detectar a la persona.'));
+      };
+      worker.onerror = () => { clearTimeout(timeout); reject(Error('El navegador interrumpió la detección automática.')); };
+      worker.postMessage({ backend, photo, fineEdges: false, portrait: false, birefnet: false, maskOnly: true });
+    });
+  } finally {
+    clearTimeout(timeout);
+    worker?.terminate();
+    URL.revokeObjectURL(url);
+  }
+}
+async function extractAutoFrameMask(sourceBlob) {
+  // Fast path: reuse cutout alpha or existing transparency without running ONNX.
+  if (frameImage === after && cutoutBlob) {
+    const direct = await readAlphaMaskFromBlob(cutoutBlob);
+    if (direct.hasTransparency) return direct;
+  }
+  const sourceAlpha = await readAlphaMaskFromBlob(sourceBlob);
+  if (sourceAlpha.hasTransparency) return sourceAlpha;
+  if (cutoutBlob && !savedCutoutActive && frameImage === before) {
+    const cutoutAlpha = await readAlphaMaskFromBlob(cutoutBlob);
+    if (cutoutAlpha.hasTransparency) return cutoutAlpha;
+  }
+  const preferGpu = !!(navigator.gpu && profile?.probeMiB >= 32);
+  if (preferGpu) {
+    try {
+      return await runMaskOnlyWorker(sourceBlob, 'webgpu');
+    } catch {}
+  }
+  return runMaskOnlyWorker(sourceBlob, 'wasm');
+}
+if (autoFrameButton) {
+  autoFrameButton.onclick = async () => {
+    if (editorBusy || !frameImage || !workingPhoto) return;
+    if (typeof computeAutoFrameParams !== 'function') {
+      frameStatus.textContent = 'No se cargó el módulo de encuadre automático.';
+      return;
+    }
+    const sourceBlob = frameImage === after && cutoutBlob
+      ? cutoutBlob
+      : frameImage === composite && compositeBlob
+        ? compositeBlob
+        : activeEditingBlob();
+    if (!sourceBlob) return;
+    busy(true);
+    const msg = 'Analizando posición de la cabeza para centrar…';
+    frameStatus.textContent = msg;
+    workspaceStatus.textContent = msg;
+    let autoFrameSummary = '';
+    try {
+      const detected = await extractAutoFrameMask(sourceBlob);
+      let [rw, rh] = format.value === 'original'
+        ? [frameImage.naturalWidth, frameImage.naturalHeight]
+        : format.value.split(',').map(Number);
+      if (format.value !== 'original' && orientation.value === 'landscape') [rw, rh] = [rh, rw];
+      const result = computeAutoFrameParams({
+        alphaBytes: detected.mask,
+        maskWidth: detected.maskWidth,
+        maskHeight: detected.maskHeight,
+        imageWidth: frameImage.naturalWidth,
+        imageHeight: frameImage.naturalHeight,
+        ratioWidth: rw,
+        ratioHeight: rh,
+        topMarginRatio: Number(autoFrameMargin?.value || 0.08),
+        rotationDeg: Number(frameRotation.value) || 0,
+      });
+      if (!result) {
+        autoFrameSummary = 'No se detectó ninguna persona o sujeto visible en la foto.';
+        return;
+      }
+      setSliderValue(frameX, result.frameX);
+      setSliderValue(frameY, result.frameY);
+      setSliderValue(frameSize, result.frameSize);
+      sliderHoldControls?.sync?.();
+      showFramePreview();
+      syncWorkspaceView();
+      autoFrameSummary = 'Encuadre automático: cabeza centrada (izq. ' + result.leftMarginPx + ' px · der. ' + result.rightMarginPx + ' px · margen sup. ' + result.topMarginPct + ' %).';
+      saveLatestWork();
+    } catch (error) {
+      autoFrameSummary = 'Encuadre automático: ' + (error?.message || String(error));
+    } finally {
+      busy(false);
+      if (autoFrameSummary) {
+        frameStatus.textContent = autoFrameSummary;
+        workspaceStatus.textContent = autoFrameSummary;
+      }
+    }
+  };
 }
 try {
   const saved = JSON.parse(localStorage.getItem(storageKey));
@@ -5948,6 +6130,7 @@ const stageViewport = typeof installStageViewport === 'function'
         stageZoomReset.textContent = z.toFixed(1).replace(/\.0$/,'') + '× ↺';
         if (marking) drawStrokes();
         if (eraseMode) showEraseMarks();
+        if (typeof syncInterpolateCurtain === 'function') syncInterpolateCurtain();
       }
     })
   : null;
@@ -6058,7 +6241,233 @@ const compositeView = composite.closest('figure');
 const sharedFramePreview=document.createElement('canvas');
 sharedFramePreview.setAttribute('aria-label','Vista del encuadre conservado');
 let displayedFrameBox;
-const workspaceViews = [stageBeforeOriginal,sharedFramePreview,originalView,cutoutView,compositeView,meshView,framePreview,restorePreview,restoreBeforePreview,colorOriginal,colorPreview,backgroundColorPreview];
+const interpolateTools = document.querySelector('#interpolate-tools');
+const interpolateStrength = document.querySelector('#interpolate-strength');
+const interpolateValue = document.querySelector('#interpolate-value');
+const interpolateSplitToggle = document.querySelector('#interpolate-split-toggle');
+const applyInterpolate = document.querySelector('#apply-interpolate');
+const resetInterpolate = document.querySelector('#reset-interpolate');
+const interpolateBaseFile = document.querySelector('#interpolate-base-file');
+const interpolateBaseReset = document.querySelector('#interpolate-base-reset');
+const interpolateStatus = document.querySelector('#interpolate-status');
+const interpolatePreview = document.querySelector('#interpolate-preview');
+
+let customInterpolateBase, interpolateSplit = 0.5, interpolateAlpha = 1;
+let interpolateBaseCache = { blob: null, bitmap: null };
+let interpolateTargetCache = { blob: null, bitmap: null };
+let interpolateLoadSeq = 0;
+
+const interpolateCurtain = document.createElement('div');
+interpolateCurtain.id = 'interpolate-curtain';
+interpolateCurtain.style.display = 'none';
+interpolateCurtain.setAttribute('aria-hidden', 'true');
+const interpolateTagLeft = document.createElement('span');
+interpolateTagLeft.className = 'interpolate-tag-left';
+interpolateTagLeft.textContent = 'Antes';
+const interpolateTagRight = document.createElement('span');
+interpolateTagRight.className = 'interpolate-tag-right';
+interpolateTagRight.textContent = 'Mezcla 100 %';
+const interpolateDivider = document.createElement('div');
+interpolateDivider.className = 'interpolate-divider';
+const interpolateHandle = document.createElement('span');
+interpolateHandle.className = 'interpolate-handle';
+interpolateHandle.textContent = '◄ ►';
+interpolateDivider.append(interpolateHandle);
+interpolateCurtain.append(interpolateTagLeft, interpolateTagRight, interpolateDivider);
+
+function currentInterpolateBaseBlob() {
+  return customInterpolateBase || initialPhoto || workingPhoto;
+}
+function refreshInterpolateControls() {
+  if (!interpolateStrength) return;
+  const hasPhoto = !!workingPhoto;
+  const pct = Math.round(Number(interpolateStrength.value));
+  interpolateAlpha = Math.max(0, Math.min(1, pct / 100));
+  interpolateValue.textContent = pct + ' %';
+  interpolateTagRight.textContent = 'Mezcla ' + pct + ' %';
+  interpolateStrength.disabled = editorBusy || !hasPhoto;
+  interpolateSplitToggle.disabled = editorBusy || !hasPhoto;
+  resetInterpolate.disabled = editorBusy || !hasPhoto || pct === 100;
+  applyInterpolate.disabled = editorBusy || !hasPhoto || !currentInterpolateBaseBlob() || pct === 100;
+  interpolateBaseReset.hidden = !customInterpolateBase;
+}
+function resetInterpolateState() {
+  customInterpolateBase = undefined;
+  interpolateBaseFile.value = '';
+  interpolateStrength.value = '100';
+  interpolateAlpha = 1;
+  interpolateSplit = 0.5;
+  interpolateCurtain.style.setProperty('--split-pct', '50%');
+  if (interpolateBaseCache.bitmap) { interpolateBaseCache.bitmap.close?.(); interpolateBaseCache = { blob: null, bitmap: null }; }
+  if (interpolateTargetCache.bitmap) { interpolateTargetCache.bitmap.close?.(); interpolateTargetCache = { blob: null, bitmap: null }; }
+  interpolateStatus.textContent = '';
+  refreshInterpolateControls();
+}
+function syncInterpolateCurtain() {
+  const show = workspaceTab === 'interpolate' && !showingBefore && !!workingPhoto && interpolateSplitToggle.checked;
+  if (!show) {
+    interpolateCurtain.style.display = 'none';
+    return;
+  }
+  interpolateCurtain.style.setProperty('--split-pct', (interpolateSplit * 100).toFixed(2) + '%');
+  positionStageOverlay(interpolateCurtain);
+}
+function drawInterpolateFrame() {
+  if (workspaceTab !== 'interpolate' || showingBefore || !workingPhoto) return;
+  if (typeof renderSplitInterpolationCanvas !== 'function') return;
+  const beforeBmp = interpolateBaseCache.bitmap;
+  const afterBmp = interpolateTargetCache.bitmap;
+  if (!afterBmp) return;
+  const hasFrame = !!(frameImage && !framing.hidden);
+  const box = hasFrame ? currentFrame() : null;
+  const nonNeutral = hasFrame && (!!frameFill || !!box.rotation || box.x !== 0 || box.y !== 0 || box.width !== frameImage.naturalWidth || box.height !== frameImage.naturalHeight);
+  renderSplitInterpolationCanvas(interpolatePreview, beforeBmp || afterBmp, afterBmp, {
+    alpha: interpolateAlpha,
+    split: interpolateSplit,
+    showSplit: interpolateSplitToggle.checked,
+    box: nonNeutral ? box : null,
+    frameReference: nonNeutral ? { width: frameImage.naturalWidth, height: frameImage.naturalHeight } : null,
+    maxSide: 1600,
+  });
+  displayedFrameBox = nonNeutral ? box : undefined;
+  syncInterpolateCurtain();
+}
+async function ensureInterpolateSources() {
+  if (!workingPhoto) return;
+  const baseBlob = currentInterpolateBaseBlob();
+  const targetBlob = activeEditingBlob();
+  const seq = ++interpolateLoadSeq;
+  const needBase = baseBlob && interpolateBaseCache.blob !== baseBlob;
+  const needTarget = targetBlob && interpolateTargetCache.blob !== targetBlob;
+  if (!needBase && !needTarget) {
+    drawInterpolateFrame();
+    return;
+  }
+  try {
+    const [nextBase, nextTarget] = await Promise.all([
+      needBase ? createImageBitmap(baseBlob) : Promise.resolve(interpolateBaseCache.bitmap),
+      needTarget ? createImageBitmap(targetBlob) : Promise.resolve(interpolateTargetCache.bitmap),
+    ]);
+    if (seq !== interpolateLoadSeq) {
+      if (needBase) nextBase?.close?.();
+      if (needTarget) nextTarget?.close?.();
+      return;
+    }
+    if (needBase) {
+      interpolateBaseCache.bitmap?.close?.();
+      interpolateBaseCache = { blob: baseBlob, bitmap: nextBase };
+    }
+    if (needTarget) {
+      interpolateTargetCache.bitmap?.close?.();
+      interpolateTargetCache = { blob: targetBlob, bitmap: nextTarget };
+    }
+    drawInterpolateFrame();
+    if (!interpolateStatus.textContent.startsWith('Mezcla aplicada')) {
+      interpolateStatus.textContent = customInterpolateBase
+        ? 'Base personalizada activa · Deslizá la barra vertical para comparar.'
+        : 'Comparando original inicial vs. edición actual.';
+    }
+  } catch (error) {
+    interpolateStatus.textContent = 'No se pudo cargar la comparación: ' + (error?.message || String(error));
+  }
+}
+
+let draggingInterpolate = false;
+function updateSplitFromPointer(event) {
+  const rect = interpolateCurtain.getBoundingClientRect();
+  if (!rect.width) return;
+  interpolateSplit = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+  interpolateCurtain.style.setProperty('--split-pct', (interpolateSplit * 100).toFixed(2) + '%');
+  drawInterpolateFrame();
+}
+interpolateDivider.onpointerdown = event => {
+  if (event.button !== 0 && event.pointerType === 'mouse') return;
+  event.preventDefault();
+  event.stopPropagation();
+  draggingInterpolate = true;
+  interpolateDivider.setPointerCapture(event.pointerId);
+  globalThis.stageViewport?.setBrushActive?.(true);
+  updateSplitFromPointer(event);
+};
+interpolateDivider.onpointermove = event => {
+  if (!draggingInterpolate) return;
+  event.preventDefault();
+  event.stopPropagation();
+  updateSplitFromPointer(event);
+};
+function endInterpolateDrag(event) {
+  if (!draggingInterpolate) return;
+  draggingInterpolate = false;
+  try { if (interpolateDivider.hasPointerCapture(event.pointerId)) interpolateDivider.releasePointerCapture(event.pointerId); } catch {}
+  globalThis.stageViewport?.setBrushActive?.(false);
+}
+interpolateDivider.onpointerup = endInterpolateDrag;
+interpolateDivider.onpointercancel = endInterpolateDrag;
+interpolateDivider.onlostpointercapture = () => {
+  if (draggingInterpolate) {
+    draggingInterpolate = false;
+    globalThis.stageViewport?.setBrushActive?.(false);
+  }
+};
+
+interpolateStrength.oninput = () => {
+  refreshInterpolateControls();
+  drawInterpolateFrame();
+};
+interpolateSplitToggle.onchange = () => {
+  drawInterpolateFrame();
+  syncInterpolateCurtain();
+};
+resetInterpolate.onclick = () => {
+  interpolateStrength.value = '100';
+  refreshInterpolateControls();
+  drawInterpolateFrame();
+};
+interpolateBaseFile.onchange = () => {
+  const file = interpolateBaseFile.files[0];
+  if (!file) return;
+  customInterpolateBase = file;
+  interpolateStatus.textContent = '';
+  refreshInterpolateControls();
+  ensureInterpolateSources();
+};
+interpolateBaseReset.onclick = () => {
+  customInterpolateBase = undefined;
+  interpolateBaseFile.value = '';
+  interpolateStatus.textContent = '';
+  refreshInterpolateControls();
+  ensureInterpolateSources();
+};
+applyInterpolate.onclick = async () => {
+  if (editorBusy || !workingPhoto) return;
+  const baseBlob = currentInterpolateBaseBlob();
+  const targetBlob = activeEditingBlob();
+  const pct = Math.round(Number(interpolateStrength.value));
+  if (!baseBlob || !targetBlob || pct >= 100) return;
+  busy(true);
+  interpolateStatus.textContent = 'Aplicando mezcla al ' + pct + ' %…';
+  try {
+    const keptFrame = frameImage && !framing.hidden ? snapshotFrameControls() : undefined;
+    const blended = await blendBlobsToPng(baseBlob, targetBlob, pct / 100);
+    setWorkingPhoto(blended, 'Mezcla interpolada (' + pct + ' %)', true);
+    if (keptFrame) {
+      await openFraming(before, 'Encuadre conservado', keptFrame);
+    }
+    interpolateStrength.value = '100';
+    refreshInterpolateControls();
+    await ensureInterpolateSources();
+    interpolateStatus.textContent = 'Mezcla aplicada al ' + pct + ' % y guardada en el historial.';
+    workspaceStatus.textContent = 'Mezcla interpolada aplicada (' + pct + ' %).';
+    saveLatestWork();
+  } catch (error) {
+    interpolateStatus.textContent = 'No se pudo aplicar la mezcla: ' + (error?.message || String(error));
+  } finally {
+    busy(false);
+    syncWorkspaceView();
+  }
+};
+
+const workspaceViews = [stageBeforeOriginal,sharedFramePreview,originalView,cutoutView,compositeView,meshView,framePreview,restorePreview,restoreBeforePreview,interpolatePreview,colorOriginal,colorPreview,backgroundColorPreview];
 for (const view of workspaceViews) {
   view.classList.add('stage-view');
   stageCanvasWrap.append(view);
@@ -6066,7 +6475,7 @@ for (const view of workspaceViews) {
   if(img)img.addEventListener('load',()=>{if(frameImage)syncWorkspaceView();});
 }
 stageBrushLayer.append(eraseGuide,guideCanvas);
-stageCanvasWrap.append(stageBrushLayer);
+stageCanvasWrap.append(stageBrushLayer, interpolateCurtain);
 initEraseBrush();
 initHairBrush();
 
@@ -6076,6 +6485,7 @@ const workspaceDefinitions = [
   ['background','Fondo y borde',[openOriginalEdge,composition]],
   ['color','Color',[colorTools]],
   ['restore','Restaurar',[document.querySelector('#restore')]],
+  ['interpolate','Interpolación',[interpolateTools]],
   ['mesh','Malla',[meshTools]],
   ['diagnostic','Diagnóstico',[diagnosticTitle,diagnosticHelp,button,benchmarkCpu,status,result,diagnosticResult]]
 ];
@@ -6168,6 +6578,10 @@ function selectWorkspaceTool(key) {
   if (key === 'frame' && workingPhoto && !frameImage && !editorBusy) {
     openFraming(savedCutoutActive && cutoutBlob ? after : before,'Elegí la proporción y ajustá el encuadre.');
   }
+  if (key === 'interpolate' && workingPhoto) {
+    refreshInterpolateControls();
+    ensureInterpolateSources();
+  }
   syncWorkspaceView();
   queueAutosave();
 }
@@ -6180,6 +6594,7 @@ function syncWorkspaceView() {
     background:!compositeView.hidden ? compositeView : cutoutBlob ? cutoutView : base,
     color:backgroundColorEdit ? backgroundColorPreview : colorBitmap ? (colorEnabled() ? colorPreview : colorOriginal) : base,
     restore:!restoreResult.hidden ? (compareRestoration.checked ? restorePreview : restoreBeforePreview) : base,
+    interpolate:interpolatePreview,
     mesh:!meshView.hidden ? meshView : !compositeView.hidden && composedResult ? compositeView : cutoutBlob ? cutoutView : base,
     diagnostic:base
   }[workspaceTab];
@@ -6190,11 +6605,25 @@ function syncWorkspaceView() {
     emptyStage.hidden = true;
     eraseGuide.hidden = true;
     guideCanvas.hidden = true;
+    interpolateCurtain.style.display = 'none';
     exportWorkspace.disabled = editorBusy || !workingPhoto;
     resumeEdit.disabled = editorBusy;
     stageCompareBtn.disabled = false;
     return;
   }
+  if(workspaceTab==='interpolate'){
+    for (const item of workspaceViews) item.classList.toggle('is-active',item === view);
+    emptyStage.hidden = !!workingPhoto;
+    exportWorkspace.disabled = editorBusy || !workingPhoto;
+    resumeEdit.disabled = editorBusy;
+    stageCompareBtn.disabled = !initialPhoto;
+    eraseGuide.hidden = true;
+    guideCanvas.hidden = true;
+    if (workingPhoto) ensureInterpolateSources();
+    else interpolateCurtain.style.display = 'none';
+    return;
+  }
+  interpolateCurtain.style.display = 'none';
   if(frameImage && !framing.hidden){
     const box=currentFrame();
     const nonNeutral=!!frameFill || !!box.rotation || box.x!==0 || box.y!==0 || box.width!==frameImage.naturalWidth || box.height!==frameImage.naturalHeight;
@@ -6234,31 +6663,85 @@ new ResizeObserver(([entry]) => {
   if (frameImage && workspaceTab==='frame') showFramePreview();
   if (marking) drawStrokes();
   if (eraseMode) showEraseMarks();
+  syncInterpolateCurtain();
 }).observe(stage);
 
-let openEditDatabase;
-const editDatabase = new Promise((resolve,reject) => {
-  const request = indexedDB.open('agarsito-local-edits',2);
-  request.onupgradeneeded = () => {
-    const db = request.result;
-    if (!db.objectStoreNames.contains('drafts')) db.createObjectStore('drafts');
-    if (!db.objectStoreNames.contains('historyBlobs')) db.createObjectStore('historyBlobs');
-  };
-  request.onsuccess = () => { openEditDatabase=request.result; resolve(openEditDatabase); };
-  request.onerror = () => reject(request.error);
-  request.onblocked = () => reject(Error('Cerrá las otras pestañas del editor e intentá de nuevo.'));
-});
-async function editCheckpoint(value) {
-  const db = openEditDatabase || await editDatabase;
-  return new Promise((resolve,reject) => {
-    const transaction = db.transaction('drafts',value ? 'readwrite' : 'readonly');
-    const store = transaction.objectStore('drafts');
-    const request = value ? store.put(value,'latest') : store.get('latest');
-    transaction.oncomplete = () => resolve(request.result);
-    transaction.onabort = () => reject(transaction.error || Error('No se pudo acceder al avance.'));
+let openEditDatabase, editDatabasePromise;
+function resetEditDatabase() {
+  if (openEditDatabase) {
+    try { openEditDatabase.close(); } catch {}
+    openEditDatabase = undefined;
+  }
+  editDatabasePromise = undefined;
+}
+function getEditDatabase() {
+  if (openEditDatabase) return Promise.resolve(openEditDatabase);
+  if (editDatabasePromise) return editDatabasePromise;
+  editDatabasePromise = new Promise((resolve, reject) => {
+    let request;
+    try {
+      request = indexedDB.open('agarsito-local-edits', 2);
+    } catch (error) {
+      editDatabasePromise = undefined;
+      reject(error);
+      return;
+    }
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains('drafts')) db.createObjectStore('drafts');
+      if (!db.objectStoreNames.contains('historyBlobs')) db.createObjectStore('historyBlobs');
+    };
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onclose = () => {
+        if (openEditDatabase === db) { openEditDatabase = undefined; editDatabasePromise = undefined; }
+      };
+      db.onversionchange = () => {
+        try { db.close(); } catch {}
+        if (openEditDatabase === db) { openEditDatabase = undefined; editDatabasePromise = undefined; }
+      };
+      openEditDatabase = db;
+      resolve(db);
+    };
+    request.onerror = () => {
+      editDatabasePromise = undefined;
+      reject(request.error || Error('No se pudo abrir la base de datos local.'));
+    };
+    request.onblocked = () => {
+      editDatabasePromise = undefined;
+      reject(Error('Cerrá las otras pestañas del editor e intentá de nuevo.'));
+    };
   });
+  return editDatabasePromise;
+}
+async function editCheckpoint(value) {
+  const packed = value && typeof packIdbValue === 'function' ? await packIdbValue(value) : value;
+  const run = async () => {
+    const db = await getEditDatabase();
+    return new Promise((resolve, reject) => {
+      const transaction = db.transaction('drafts', packed ? 'readwrite' : 'readonly');
+      const store = transaction.objectStore('drafts');
+      const request = packed ? store.put(packed, 'latest') : store.get('latest');
+      transaction.oncomplete = () => {
+        const res = request.result;
+        resolve(!packed && typeof unpackIdbValue === 'function' ? unpackIdbValue(res) : res);
+      };
+      transaction.onerror = () => reject(transaction.error || Error('No se pudo acceder al avance.'));
+      transaction.onabort = () => reject(transaction.error || Error('No se pudo acceder al avance.'));
+    });
+  };
+  try {
+    return await run();
+  } catch (error) {
+    if (error?.name === 'InvalidStateError' || error?.name === 'AbortError') {
+      resetEditDatabase();
+      return run();
+    }
+    throw error;
+  }
 }
 let restoringDraft=false, autosaveTimer;
+let storagePersistentState=false;
 const storageProtection=createStorageProtection();
 const persistentButton=document.createElement('button');
 persistentButton.type='button';
@@ -6277,21 +6760,30 @@ const storageNotice=document.createElement('p');
 storageNotice.className='editor-storage-notice';
 storageNotice.setAttribute('role','status');
 storageNotice.hidden=true;
-storagePopover.append(storageInfo,persistentButton,modelStorageNotice);
+storagePopover.append(storageInfo,persistentButton,modelStorageNotice,storageNotice);
 storageDetails.append(storageSummary,storagePopover);
 headerActions.append(storageDetails);
-header.append(storageNotice);
 
+const modelStorageFailures=new Map();
+function syncStorageSummaryBadge() {
+  const hasWarning = !storageNotice.hidden || modelStorageFailures.size > 0;
+  storageSummary.classList.toggle('has-warning', hasWarning);
+  storageSummary.textContent = hasWarning ? 'Datos ⚠' : (storagePersistentState ? 'Datos ✓' : 'Datos');
+  storageSummary.title = hasWarning
+    ? 'Aviso de almacenamiento · tocá para ver detalles'
+    : (storagePersistentState ? 'Almacenamiento protegido' : 'Almacenamiento local sin protección confirmada');
+}
 function storageProblem(error) {
+  const detail = error?.name ? ' (' + error.name + ')' : '';
   storageNotice.textContent=error?.name==='QuotaExceededError'
-    ? 'Falta espacio para guardar el avance. Liberá almacenamiento o descargá una copia.'
-    : 'El navegador bloqueó el guardado. Probá en Safari o Chrome en modo normal, o descargá una copia.';
+    ? 'Falta espacio para guardar el avance' + detail + '. Liberá almacenamiento o descargá una copia.'
+    : 'El navegador no pudo guardar los datos' + detail + '. Probá en modo normal o descargá una copia.';
   storageNotice.hidden=false;
+  syncStorageSummaryBadge();
 }
 function showStorageState(state){
   const mb=value=>(value/1048576).toFixed(0)+' MB';
-  storageSummary.textContent=state.persistent===true ? 'Datos ✓' : 'Datos';
-  storageSummary.title=state.persistent===true ? 'Almacenamiento protegido' : 'Almacenamiento local sin protección confirmada';
+  storagePersistentState = state.persistent === true;
   persistentButton.disabled=state.persistent===true;
   persistentButton.hidden=!state.supported;
   persistentButton.textContent=state.persistent===true ? 'Protección activada' : 'Proteger almacenamiento';
@@ -6304,6 +6796,7 @@ function showStorageState(state){
     (state.standalone
       ? ' Los modelos se guardan en esta app instalada; Safari mantiene sus propios datos.'
       : ' En iPhone, instalá desde Compartir → Añadir a pantalla de inicio. Cargá los modelos desde ese mismo ícono.');
+  syncStorageSummaryBadge();
 }
 async function refreshStorageProtection(request=false){
   showStorageState(await (request ? storageProtection.request() : storageProtection.inspect()));
@@ -6313,7 +6806,6 @@ persistentButton.onclick=async()=>{
   try{await refreshStorageProtection(true);if(workingPhoto)await saveLatestWork();}
   finally{if(persistentButton.textContent!=='Protección activada')persistentButton.disabled=false;}
 };
-const modelStorageFailures=new Map();
 function consumeModelStorage(data){
   if(!data.modelStorage)return false;
   const {state,error,name,key}=data.modelStorage;
@@ -6323,12 +6815,14 @@ function consumeModelStorage(data){
     modelStorageNotice.textContent=error==='QuotaExceededError'
       ? 'El modelo funciona en esta sesión, pero no quedó guardado por falta de espacio. Liberá espacio antes de volver a cargarlo.'
       : 'El modelo funciona en esta sesión, pero el navegador no pudo guardarlo. Podría descargarse de nuevo al abrir la app.';
-    storageDetails.open=true;
     modelStorageNotice.dataset.failed='1';
+    syncStorageSummaryBadge();
+    showStageHint('Modelo en sesión (tocá Datos para ver el aviso).');
   }else if(state==='saved'){
     modelStorageFailures.delete(entry);
     // Keep warnings for other models whose writes failed.
     if(!modelStorageFailures.size){delete modelStorageNotice.dataset.failed;modelStorageNotice.textContent='Modelo guardado en este dispositivo.';}
+    syncStorageSummaryBadge();
     refreshStorageProtection();
   }
   return true;
@@ -6462,7 +6956,8 @@ document.addEventListener('keydown',event=>{
 
 const persistentHistory = typeof createPersistentHistoryStore === 'function'
   ? createPersistentHistoryStore({
-      getDatabase: async () => openEditDatabase || await editDatabase,
+      getDatabase: getEditDatabase,
+      resetDatabase: resetEditDatabase,
       maxEntries: historyLimit
     })
   : null;
@@ -6488,6 +6983,7 @@ function saveLatestWork(skipHistory=false) {
     if (storageNotice.dataset.failed) {
       storageNotice.hidden=true;
       delete storageNotice.dataset.failed;
+      syncStorageSummaryBadge();
     }
     workspaceStatus.textContent='Cambios guardados automáticamente.';
   }).catch(error=>{
@@ -6597,6 +7093,7 @@ async function recoverWork(draft, { preserveHistory = false } = {}) {
   } catch(error) {
     storageNotice.textContent='Se recuperó la foto. Parte de los ajustes no pudo abrirse.';
     storageNotice.hidden=false;
+    syncStorageSummaryBadge();
   } finally {
     busy(false);
     restoringDraft=false;
@@ -6665,6 +7162,16 @@ async function workspaceOutput({applyFrame=true}={}) {
   if (workspaceTab === 'restore' && restoredBitmap) {
     const photo=await restoredPhotoBlob();
     return savedCutoutActive ? {photo,cutout:photo,cutoutActive:true} : {photo};
+  }
+  if (workspaceTab === 'interpolate' && workingPhoto && interpolateAlpha < 1) {
+    const baseBlob = currentInterpolateBaseBlob();
+    if (baseBlob) {
+      let photo = await blendBlobsToPng(baseBlob, activeEditingBlob(), interpolateAlpha);
+      if (applyFrame && frameImage && !framing.hidden) {
+        photo = await exportFramePixels(photo, currentFrame(), {width:frameImage.naturalWidth,height:frameImage.naturalHeight});
+      }
+      return {photo};
+    }
   }
   if (workspaceTab === 'mesh' && meshResult) return {photo:meshResult};
   if (workspaceTab === 'background' && composedResult) return {photo:composedResult};
