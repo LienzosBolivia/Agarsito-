@@ -3934,7 +3934,15 @@ function restoreFrameControls(values) {
   frameControls.forEach((control,i)=>{
     if(values[i]==null)return;
     if(control.type==='range')setSliderValue(control,values[i]);
-    else control.value=values[i];
+    else {
+      if(i===0 && typeof document!=='undefined' && control.options && values[i] && ![...control.options].some(o=>o.value===values[i])){
+        let opt=document.getElementById('saved-resolution-option');
+        if(!opt){opt=document.createElement('option');opt.id='saved-resolution-option';control.append(opt);}
+        opt.value=values[i];
+        opt.textContent='Resolución guardada ('+String(values[i]).replace(',',' × ')+' px)';
+      }
+      control.value=values[i];
+    }
   });
 }
 function snapshotSliderStates() {
@@ -7426,5 +7434,5 @@ exportWorkspace.onclick = async () => {
 selectWorkspaceTool('frame');
 </script>
 <script type="module" src="./object-selector.js?v=15"></script>
-<script type="module" src="./resolution-controls.js?v=2"></script>
+<script type="module" src="./resolution-controls.js?v=3"></script>
 </html>
