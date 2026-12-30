@@ -1,12 +1,12 @@
 // Cache only this editor's shell. AI models use model-cache.js, without duplicates.
 const assets=['./','./index.html','./model-cache.js','./storage-protection.js',
-  './slider-hold.js','./frame-geometry.js','./stage-viewport.js','./brush-gesture.js','./history-store.js','./interpolation-blend.js','./auto-frame.js','./object-selector.js','./object-selector-worker.js','./selection-mask.js',
+  './slider-hold.js','./frame-geometry.js','./stage-viewport.js','./brush-gesture.js','./history-store.js','./interpolation-blend.js','./auto-frame.js','./cutout-matting.js','./object-selector.js','./object-selector-worker.js','./selection-mask.js',
   './retouch-pixels.js','./face-restoration.js','./sharpness-hd.js','./manifest.webmanifest','./icons/apple-touch-icon.png',
   './icons/icon-192.png','./icons/icon-512.png'];
 const scope=new URL(self.registration.scope);
 const optionalAssets=['./resolution-controls.js'];
 const shellPrefix='agarsito-shell-'+scope.pathname+'-';
-const shellName=shellPrefix+'v12';
+const shellName=shellPrefix+'v13';
 const shellPaths=new Set([...assets,...optionalAssets].map(path=>new URL(path,scope).pathname));
 self.addEventListener('install',event=>event.waitUntil((async()=>{
   try{

@@ -131,6 +131,12 @@ main.agarsito-editor {width:100%;max-width:100vw;height:100dvh;margin:0;padding:
 .editor-panel label {font-size:.84rem;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 .editor-panel details {font-size:.88rem;margin:.45rem 0}
 .editor-panel summary {cursor:pointer;color:#234b3b}
+.mask-subpanel {margin:.65rem 0;padding:.6rem .65rem;border:1px solid #d5e0d7;border-radius:10px;background:#f2f6f2}
+.mask-subpanel h3 {font-size:.86rem;margin:0 0 .4rem;color:#1f4436}
+.brush-mode-row {display:flex;flex-wrap:wrap;gap:6px;margin:.35rem 0}
+.brush-mode-row button {background:#dce7de;color:#214034;margin:0}
+#erase-mode-erase[aria-pressed=true] {background:#b73333;color:#fff}
+#erase-mode-restore[aria-pressed=true] {background:#1e7a4e;color:#fff}
 .agarsito-editor input[type=range] {touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;transition:opacity .12s ease,box-shadow .12s ease}
 .agarsito-editor input[type=range][data-slider-locked=true] {opacity:.58;cursor:default}
 .agarsito-editor input[type=range][data-slider-holding=true] {opacity:1;box-shadow:inset 0 0 0 2px #c6861c;background:linear-gradient(90deg,rgba(214,151,40,.36) calc(var(--hold-progress,0)*100%),rgba(214,151,40,.08) 0)}
@@ -226,15 +232,48 @@ main.agarsito-editor {width:100%;max-width:100vw;height:100dvh;margin:0;padding:
 </section>
 <section id="mask-tools" hidden>
 <h2>Corregir el recorte</h2>
-<button id="erase-toggle" aria-pressed="false">Quitar restos del fondo</button>
+<div class="mask-subpanel" id="cutout-refine-panel">
+<h3>Afinar bordes y halo (en vivo)</h3>
+<label for="cutout-despill">Limpieza de halo y color <output id="cutout-despill-value">85 %</output></label>
+<input id="cutout-despill" type="range" min="0" max="100" step="5" value="85">
+<label for="cutout-shift">Contraer / expandir borde <output id="cutout-shift-value">0 px</output></label>
+<input id="cutout-shift" type="range" min="-3" max="3" step="0.5" value="0">
+<label for="cutout-feather">Suavizado de borde <output id="cutout-feather-value">0 px</output></label>
+<input id="cutout-feather" type="range" min="0" max="4" step="0.5" value="0">
+<div class="brush-mode-row">
+<button id="cutout-refine-apply" type="button" disabled>Aplicar ajuste de borde</button>
+<button id="cutout-refine-reset" type="button" disabled>Restablecer</button>
+</div>
+<p id="cutout-refine-status" role="status"></p>
+</div>
+<div class="mask-subpanel" id="cutout-brush-panel">
+<h3>Pincel de retoque</h3>
+<button id="erase-toggle" type="button" aria-pressed="false">Editar máscara con pincel</button>
 <div id="erase-options" hidden>
-<p>Marcá los restos sobre el recorte. Usá un pincel más fino junto al cabello.</p>
+<div class="brush-mode-row">
+<button id="erase-mode-erase" type="button" aria-pressed="true">Borrar fondo</button>
+<button id="erase-mode-restore" type="button" aria-pressed="false">Recuperar cabello</button>
+</div>
+<p>En móvil: tocá dos veces rápido y mantené el segundo toque para pintar. Usá pincel fino junto al cabello.</p>
 <label for="erase-size">Tamaño del pincel</label>
 <input id="erase-size" type="range" min="3" max="45" value="12">
-<button id="erase-apply" disabled>Aplicar borrado</button>
+<button id="erase-apply" type="button" disabled>Aplicar pincel</button>
 </div>
-<button id="erase-undo" disabled>Deshacer borrado</button>
+<button id="erase-undo" type="button" disabled>Deshacer último retoque</button>
 <p id="erase-status" role="status"></p>
+</div>
+<div class="mask-subpanel" id="vitmatte-panel">
+<h3>Afinar cabello con IA (ViTMatte)</h3>
+<p>Usa tu recorte actual como zona segura y analiza solo el borde del cabello pelo por pelo. Descarga única de ~50 MiB.</p>
+<label for="vitmatte-band">Ancho de zona del borde</label>
+<select id="vitmatte-band">
+<option value="fine">Fina (cabello pegado)</option>
+<option value="medium" selected>Media (recomendada)</option>
+<option value="wide">Amplia (cabello suelto / rizos)</option>
+</select>
+<button id="cutout-vitmatte" type="button">Afinar cabello con IA (ViTMatte · 50 MiB)</button>
+<p id="vitmatte-status" role="status"></p>
+</div>
 </section>
 <a id="download" download="foto-sin-fondo.png" hidden>Descargar PNG transparente</a>
 <section id="restore">
@@ -3050,25 +3089,43 @@ async function repairLargeSelection(bitmap,area,strokes,mode,ort,session){
 }
 
 // Shared pointwise operations on original-resolution bands.
-async function editPixelsByBands({photo,subject,marks,values,kind}){
-  const image=await createImageBitmap(photo);let matte,encoder,finished=false;
+async function editPixelsByBands({photo,subject,sourcePhoto,marks,values,kind}){
+  const image=await createImageBitmap(photo);let matte,sourceImg,encoder,finished=false;
   try{
     const {width,height}=image;
     if(width*height>64000000 || Math.max(width,height)>16384)throw Error('Esta herramienta admite hasta 64 MP y 16384 px por lado.');
     if(subject){matte=await createImageBitmap(subject);if(matte.width!==width||matte.height!==height)throw Error('Las dimensiones del recorte no coinciden.');}
+    const eraseMarks=kind==='erase' && Array.isArray(marks)?marks.filter(m=>m.mode!=='restore'):[];
+    const restoreMarks=kind==='erase' && Array.isArray(marks)?marks.filter(m=>m.mode==='restore'):[];
+    if(restoreMarks.length && sourcePhoto){
+      sourceImg=await createImageBitmap(sourcePhoto);
+      if(sourceImg.width!==width || sourceImg.height!==height)throw Error('Las dimensiones de la foto original y del recorte no coinciden.');
+    }
     encoder=createBandPng(width,height);
     const colsMax=Math.min(2048,width),rowsMax=Math.min(64,height);
     const canvas=new OffscreenCanvas(colsMax,rowsMax),ctx=canvas.getContext('2d',{willReadFrequently:true});
     const maskCanvas=matte?new OffscreenCanvas(colsMax,rowsMax):null,maskCtx=maskCanvas?.getContext('2d',{willReadFrequently:true});
+    const restoreCanvas=sourceImg?new OffscreenCanvas(colsMax,rowsMax):null,restoreCtx=restoreCanvas?.getContext('2d',{willReadFrequently:true});
     for(let top=0;top<height;top+=rowsMax){
       const rows=Math.min(rowsMax,height-top),band=new Uint8Array(width*rows*4);
       for(let left=0;left<width;left+=colsMax){
         const cols=Math.min(colsMax,width-left);
         ctx.clearRect(0,0,colsMax,rowsMax);ctx.drawImage(image,left,top,cols,rows,0,0,cols,rows);
         if(kind==='erase'){
-          ctx.globalCompositeOperation='destination-out';
-          paintRepairMask(ctx,width,height,marks,1,1,-left,-top);
-          ctx.globalCompositeOperation='source-over';
+          if(eraseMarks.length){
+            ctx.globalCompositeOperation='destination-out';
+            paintRepairMask(ctx,width,height,eraseMarks,1,1,-left,-top);
+            ctx.globalCompositeOperation='source-over';
+          }
+          if(restoreMarks.length && sourceImg){
+            restoreCtx.clearRect(0,0,colsMax,rowsMax);
+            restoreCtx.fillStyle=restoreCtx.strokeStyle='#fff';
+            paintRepairMask(restoreCtx,width,height,restoreMarks,1,1,-left,-top);
+            restoreCtx.globalCompositeOperation='source-in';
+            restoreCtx.drawImage(sourceImg,left,top,cols,rows,0,0,cols,rows);
+            restoreCtx.globalCompositeOperation='source-over';
+            ctx.drawImage(restoreCanvas,0,0,cols,rows,0,0,cols,rows);
+          }
         }
         const pixels=ctx.getImageData(0,0,cols,rows);
         if(kind==='color')colorPixels(pixels.data,...values);
@@ -3083,7 +3140,7 @@ async function editPixelsByBands({photo,subject,marks,values,kind}){
       self.postMessage({progress:'Guardando por bloques · '+Math.round(100*(top+rows)/height)+' %',stage:'cpu'});
     }
     const {png}=await encoder.finish();finished=true;return png;
-  }finally{if(!finished)await encoder?.abort();matte?.close();image.close();}
+  }finally{if(!finished)await encoder?.abort();sourceImg?.close();matte?.close();image.close();}
 }
 
 async function repairSelection({photo,strokes,mode,fsrcnnUrl,forceCpu=false}) {
@@ -3254,7 +3311,38 @@ self.onmessage = async ({data: {cutout, background, strokes=[], original, genera
 };
 </script>
 <script id="model-worker" type="text/plain">
-self.onmessage = async ({data: {backend, photo, fineEdges, portrait, birefnet, maskOnly}}) => {
+self.onmessage = async ({data: {backend, photo, fineEdges, portrait, birefnet, maskOnly, vitmatte, cutout, band, despill, edgeShift, feather}}) => {
+if (vitmatte) {
+  let photoBmp, cutBmp;
+  try {
+    const {runVitMattePipeline} = await import(new URL('cutout-matting.js?v=1', self.location.href.startsWith('blob:') ? photoBase : self.location.href).href);
+    photoBmp = await createImageBitmap(photo);
+    cutBmp = await createImageBitmap(cutout);
+    const result = await runVitMattePipeline({
+      photoBitmap: photoBmp,
+      cutoutBitmap: cutBmp,
+      band: band || 'medium',
+      backend: backend || 'wasm',
+      loadVerifiedModel,
+      report: phase => self.postMessage({phase}),
+      createBandPng,
+      despill: despill ?? 0.85,
+      edgeShift: edgeShift ?? 0,
+      feather: feather ?? 0,
+    });
+    const transfer = result.rawMask ? [result.rawMask.buffer] : [];
+    self.postMessage({
+      ...result,
+      message: 'ViTMatte (' + (result.backend === 'webgpu' ? 'WebGPU' : 'CPU/WASM') + '): ' + result.tileCount + ' bloque(s) de cabello refinado en ' + result.elapsedMs + ' ms.',
+    }, transfer);
+  } catch (error) {
+    self.postMessage({ok: false, message: 'No se pudo ejecutar ViTMatte. ' + (error?.message || String(error))});
+  } finally {
+    photoBmp?.close?.();
+    cutBmp?.close?.();
+  }
+  return;
+}
 const isGpu=backend==='webgpu';
 const birefnetSide=isGpu ? 768 : 512;
 const birefnetBase='https://huggingface.co/clevr-tools/birefnet-lite-web/resolve/f01535dcce4c28a8688ee631ca15719b779b3f86/';
@@ -3608,8 +3696,36 @@ try {
       self.postMessage({ok: true, mask: maskBytes, maskWidth: side, maskHeight: side, message: 'Sujeto detectado.'}, [maskBytes.buffer]);
       return;
     }
+    const rawMask = new Uint8Array(prior.length);
+    for (let i = 0; i < prior.length; i++) rawMask[i] = Math.max(0, Math.min(255, Math.round(prior[i] * 255)));
+    let mattingMod = null;
+    if (fineEdges) {
+      try {
+        mattingMod = await import(new URL('cutout-matting.js?v=1', self.location.href.startsWith('blob:') ? photoBase : self.location.href).href);
+      } catch {}
+    }
     if(bitmap.width*bitmap.height>4000000 || Math.max(bitmap.width,bitmap.height)>4096){
-      png=await exportLargeCutout(bitmap,alphaCanvas,guide,prior,side,fineEdges);
+      if (fineEdges && mattingMod?.refineCutoutBands) {
+        const {width:bw,height:bh}=bitmap;
+        const encoder=createBandPng(bw,bh);
+        const bc=new OffscreenCanvas(bw,Math.min(336,bh)),bctx=bc.getContext('2d',{willReadFrequently:true});
+        let finished=false;
+        try {
+          await mattingMod.refineCutoutBands({
+            readBand:(top,rows)=>{if(bc.height!==rows)bc.height=rows;bctx.clearRect(0,0,bw,rows);bctx.drawImage(bitmap,0,top,bw,rows,0,0,bw,rows);return bctx.getImageData(0,0,bw,rows).data;},
+            width:bw,height:bh,prior,priorWidth:side,priorHeight:side,
+            options:{guided:true,despill:0.85,edgeShift:0,feather:0},
+            writeBand:async(pixels,rows)=>{await encoder.write(pixels,rows);},
+            onProgress:pct=>self.postMessage({phase:'Afinando borde y halo por franjas · '+pct+' %'}),
+          });
+          const res=await encoder.finish();finished=true;png=res.png;
+        } finally {
+          if(!finished)await encoder.abort();
+          bc.width=bc.height=1;bitmap.close();bitmap=undefined;
+        }
+      } else {
+        png=await exportLargeCutout(bitmap,alphaCanvas,guide,prior,side,fineEdges);
+      }
     }else{
     const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
     const context = canvas.getContext('2d', {willReadFrequently: fineEdges});
@@ -3617,8 +3733,16 @@ try {
     bitmap.close();
     bitmap = undefined;
     if (fineEdges) {
-      if (birefnet) self.postMessage({phase:'Afinando el borde sobre la foto original…'});
-      await refineEdges(context, guide, prior, side, canvas.width, canvas.height);
+      if (birefnet) self.postMessage({phase:'Afinando el borde y limpiando halo sobre la foto original…'});
+      if (mattingMod?.refineCutoutRgba && mattingMod?.samplePriorBilinear) {
+        const imgData = context.getImageData(0, 0, canvas.width, canvas.height);
+        const alphaFull = mattingMod.samplePriorBilinear(prior, side, side, canvas.width, canvas.height, 0, canvas.height);
+        const {rgba} = mattingMod.refineCutoutRgba(imgData.data, alphaFull, canvas.width, canvas.height, {guided:true,despill:0.85,edgeShift:0,feather:0});
+        imgData.data.set(rgba);
+        context.putImageData(imgData, 0, 0);
+      } else {
+        await refineEdges(context, guide, prior, side, canvas.width, canvas.height);
+      }
     } else {
       context.globalCompositeOperation = 'destination-in';
       context.imageSmoothingQuality = 'high';
@@ -3626,6 +3750,8 @@ try {
     }
     png = await canvas.convertToBlob({type: 'image/png'});
     }
+    self.postMessage({ok: true, png, rawMask, rawMaskWidth: side, rawMaskHeight: side, message: (birefnet ? 'BiRefNet Lite '+side+': recorte completado en ' : portrait ? 'MODNet: inferencia completada en ' : 'Inferencia completada en ') + (backend === 'webgpu' ? 'WebGPU' : 'CPU/WASM') + ' en ' + Math.round(elapsed) + ' ms (primera ejecución). Preparación: ' + Math.round(preparationMs) + ' ms.' + warmTime + ' Archivo ONNX verificado: ' + downloadMiB.toFixed(2) + ' MiB.'}, [rawMask.buffer]);
+    return;
   }
   self.postMessage({ok: true, png, message: (birefnet ? 'BiRefNet Lite '+side+': recorte completado en ' : portrait ? 'MODNet: inferencia completada en ' : 'Inferencia completada en ') + (backend === 'webgpu' ? 'WebGPU' : 'CPU/WASM') + ' en ' + Math.round(elapsed) + ' ms (primera ejecución). Preparación: ' + Math.round(preparationMs) + ' ms.' + warmTime + ' Archivo ONNX verificado: ' + downloadMiB.toFixed(2) + ' MiB.'});
 } catch (error) {
@@ -3894,11 +4020,13 @@ function sliderFloor(input) {
   const step=Number(input.step)||1;
   if (['frame-size','frame-rotation','frame-x','frame-y','mesh-shift-x','mesh-shift-y','edit-light','edit-temp'].includes(input.id)) return -Number.MAX_SAFE_INTEGER;
   if (input.id==='edit-sat') return -100; // zero chroma is the meaningful lower bound
-  if (input.id==='restore-strength' || input.id==='interpolate-strength') return 0;
+  if (input.id==='restore-strength' || input.id==='interpolate-strength' || input.id==='cutout-despill' || input.id==='cutout-feather') return 0;
+  if (input.id==='cutout-shift') return -3;
+  if (input.id==='erase-size') return 3;
   return step;
 }
 function extendSizeRange(input) {
-  if (input.id==='interpolate-strength') return;
+  if (['interpolate-strength','cutout-despill','cutout-shift','cutout-feather','erase-size'].includes(input.id)) return;
   const value=Number(input.value), min=Number(input.min), max=Number(input.max), step=Number(input.step)||1;
   const floor=sliderFloor(input), limit=Number.MAX_SAFE_INTEGER;
   const round=n=>Number(n.toFixed(8));
@@ -4230,20 +4358,343 @@ saveFrame.onclick = async () => {
 const maskTools = document.querySelector('#mask-tools');
 const eraseToggle = document.querySelector('#erase-toggle');
 const eraseOptions = document.querySelector('#erase-options');
+const eraseModeErase = document.querySelector('#erase-mode-erase');
+const eraseModeRestore = document.querySelector('#erase-mode-restore');
 const eraseGuide = document.querySelector('#erase-guide');
 const eraseSize = document.querySelector('#erase-size');
 const eraseApply = document.querySelector('#erase-apply');
 const eraseUndo = document.querySelector('#erase-undo');
 const eraseStatus = document.querySelector('#erase-status');
+const cutoutDespill = document.querySelector('#cutout-despill');
+const cutoutDespillValue = document.querySelector('#cutout-despill-value');
+const cutoutShift = document.querySelector('#cutout-shift');
+const cutoutShiftValue = document.querySelector('#cutout-shift-value');
+const cutoutFeather = document.querySelector('#cutout-feather');
+const cutoutFeatherValue = document.querySelector('#cutout-feather-value');
+const cutoutRefineApply = document.querySelector('#cutout-refine-apply');
+const cutoutRefineReset = document.querySelector('#cutout-refine-reset');
+const cutoutRefineStatus = document.querySelector('#cutout-refine-status');
+const vitmatteBand = document.querySelector('#vitmatte-band');
+const cutoutVitmatte = document.querySelector('#cutout-vitmatte');
+const vitmatteStatus = document.querySelector('#vitmatte-status');
+
 let eraseMode = false;
+let eraseBrushMode = 'erase';
 let eraseStrokes = [];
 let activeErase;
 let previousCutout;
+let rawCutoutMask = null;
+let liveRefinePreviewUrl;
+let liveRefineCache = null;
+let liveRefineRaf = 0;
+let liveRefineSeq = 0;
+let cutoutMattingPromise = null;
+
+function loadCutoutMattingModule() {
+  if (!cutoutMattingPromise) {
+    cutoutMattingPromise = import('./cutout-matting.js?v=1').catch(err => {
+      cutoutMattingPromise = null;
+      throw err;
+    });
+  }
+  return cutoutMattingPromise;
+}
+function isCutoutRefineDirty() {
+  if (!cutoutDespill || !cutoutShift || !cutoutFeather) return false;
+  return Number(cutoutDespill.value) !== 85 || Number(cutoutShift.value) !== 0 || Number(cutoutFeather.value) !== 0;
+}
+function syncCutoutRefineLabels() {
+  if (!cutoutDespill) return;
+  cutoutDespillValue.textContent = cutoutDespill.value + ' %';
+  cutoutShiftValue.textContent = cutoutShift.value + ' px';
+  cutoutFeatherValue.textContent = cutoutFeather.value + ' px';
+  const dirty = isCutoutRefineDirty();
+  const dis = editorBusy || !cutoutBlob;
+  cutoutDespill.disabled = dis;
+  cutoutShift.disabled = dis;
+  cutoutFeather.disabled = dis;
+  cutoutRefineApply.disabled = dis || !dirty;
+  cutoutRefineReset.disabled = dis || !dirty;
+  if (cutoutVitmatte) cutoutVitmatte.disabled = dis || !workingPhoto;
+  if (vitmatteBand) vitmatteBand.disabled = dis || !workingPhoto;
+  if (eraseModeErase) eraseModeErase.disabled = editorBusy;
+  if (eraseModeRestore) eraseModeRestore.disabled = editorBusy || !workingPhoto;
+}
+function revokeLiveRefinePreview() {
+  liveRefineSeq++;
+  if (liveRefinePreviewUrl) {
+    URL.revokeObjectURL(liveRefinePreviewUrl);
+    liveRefinePreviewUrl = undefined;
+  }
+}
+function resetCutoutRefineControls({ restoreSrc = false } = {}) {
+  revokeLiveRefinePreview();
+  if (!cutoutDespill) return;
+  cutoutDespill.value = '85';
+  cutoutShift.value = '0';
+  cutoutFeather.value = '0';
+  cutoutRefineStatus.textContent = '';
+  if (restoreSrc && outputUrl) after.src = outputUrl;
+  syncCutoutRefineLabels();
+}
+async function ensureLiveRefineCache() {
+  if (!cutoutBlob || !workingPhoto) return null;
+  if (liveRefineCache && liveRefineCache.cutout === cutoutBlob && liveRefineCache.photo === workingPhoto && liveRefineCache.raw === rawCutoutMask) {
+    return liveRefineCache;
+  }
+  const mod = await loadCutoutMattingModule();
+  const [photoBmp, cutBmp] = await Promise.all([createImageBitmap(workingPhoto), createImageBitmap(cutoutBlob)]);
+  try {
+    const scale = Math.min(1, 1024 / Math.max(1, photoBmp.width, photoBmp.height));
+    const w = Math.max(1, Math.round(photoBmp.width * scale));
+    const h = Math.max(1, Math.round(photoBmp.height * scale));
+    const pCanvas = document.createElement('canvas');
+    pCanvas.width = w; pCanvas.height = h;
+    const pCtx = pCanvas.getContext('2d', { willReadFrequently: true });
+    pCtx.drawImage(photoBmp, 0, 0, w, h);
+    const photoRgba = pCtx.getImageData(0, 0, w, h).data;
+    let baseAlpha;
+    if (rawCutoutMask && rawCutoutMask.bytes && rawCutoutMask.width && rawCutoutMask.height && rawCutoutMask.photo === workingPhoto) {
+      baseAlpha = mod.samplePriorBilinear(rawCutoutMask.bytes, rawCutoutMask.width, rawCutoutMask.height, w, h, 0, h);
+    } else {
+      const cCanvas = document.createElement('canvas');
+      cCanvas.width = w; cCanvas.height = h;
+      const cCtx = cCanvas.getContext('2d', { willReadFrequently: true });
+      cCtx.drawImage(cutBmp, 0, 0, w, h);
+      const cutData = cCtx.getImageData(0, 0, w, h).data;
+      baseAlpha = new Float32Array(w * h);
+      for (let i = 0; i < baseAlpha.length; i++) baseAlpha[i] = cutData[i * 4 + 3] / 255;
+    }
+    pCanvas.width = pCanvas.height = 1;
+    liveRefineCache = { cutout: cutoutBlob, photo: workingPhoto, raw: rawCutoutMask, w, h, photoRgba, baseAlpha };
+    return liveRefineCache;
+  } finally {
+    photoBmp.close();
+    cutBmp.close();
+  }
+}
+function scheduleLiveCutoutRefine() {
+  syncCutoutRefineLabels();
+  if (!cutoutBlob || !workingPhoto) return;
+  if (!isCutoutRefineDirty()) {
+    revokeLiveRefinePreview();
+    if (outputUrl) after.src = outputUrl;
+    cutoutRefineStatus.textContent = '';
+    return;
+  }
+  if (liveRefineRaf) return;
+  liveRefineRaf = requestAnimationFrame(async () => {
+    liveRefineRaf = 0;
+    const seq = ++liveRefineSeq;
+    try {
+      const [mod, cache] = await Promise.all([loadCutoutMattingModule(), ensureLiveRefineCache()]);
+      if (!cache || seq !== liveRefineSeq) return;
+      const { rgba } = mod.refineCutoutRgba(cache.photoRgba, cache.baseAlpha, cache.w, cache.h, {
+        guided: true,
+        guidedRadius: 4,
+        despill: Number(cutoutDespill.value) / 100,
+        edgeShift: Number(cutoutShift.value),
+        feather: Number(cutoutFeather.value),
+      });
+      if (seq !== liveRefineSeq) return;
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = cache.w; outCanvas.height = cache.h;
+      const ctx = outCanvas.getContext('2d');
+      const img = ctx.createImageData(cache.w, cache.h);
+      img.data.set(rgba);
+      ctx.putImageData(img, 0, 0);
+      const blob = await new Promise(r => outCanvas.toBlob(r, 'image/png'));
+      outCanvas.width = outCanvas.height = 1;
+      if (!blob || seq !== liveRefineSeq) return;
+      const url = URL.createObjectURL(blob);
+      if (liveRefinePreviewUrl) URL.revokeObjectURL(liveRefinePreviewUrl);
+      liveRefinePreviewUrl = url;
+      after.src = url;
+      cutoutRefineStatus.textContent = 'Vista previa en vivo · tocá «Aplicar ajuste de borde» para guardar.';
+    } catch (error) {
+      cutoutRefineStatus.textContent = 'No se pudo previsualizar el ajuste: ' + (error?.message || String(error));
+    }
+  });
+}
+for (const slider of [cutoutDespill, cutoutShift, cutoutFeather]) {
+  if (slider) slider.oninput = scheduleLiveCutoutRefine;
+}
+if (cutoutRefineReset) {
+  cutoutRefineReset.onclick = () => resetCutoutRefineControls({ restoreSrc: true });
+}
+if (cutoutRefineApply) {
+  cutoutRefineApply.onclick = async () => {
+    if (editorBusy || !cutoutBlob || !workingPhoto || !isCutoutRefineDirty()) return;
+    const prior = cutoutBlob;
+    const despillVal = Number(cutoutDespill.value) / 100;
+    const shiftVal = Number(cutoutShift.value);
+    const featherVal = Number(cutoutFeather.value);
+    busy(true);
+    cutoutRefineStatus.textContent = 'Aplicando ajuste de borde en resolución completa…';
+    let photoBmp, cutBmp;
+    try {
+      const mod = await loadCutoutMattingModule();
+      [photoBmp, cutBmp] = await Promise.all([createImageBitmap(workingPhoto), createImageBitmap(prior)]);
+      const w = photoBmp.width, h = photoBmp.height;
+      if (w * h > 64000000 || Math.max(w, h) > 16384) throw Error('Esta herramienta admite hasta 64 MP y 16384 px por lado.');
+      const useRaw = rawCutoutMask && rawCutoutMask.bytes && rawCutoutMask.photo === workingPhoto;
+      let png;
+      if (w * h > 4000000 || Math.max(w, h) > 4096) {
+        const srcCanvas = document.createElement('canvas');
+        srcCanvas.width = Math.min(1024, w);
+        srcCanvas.height = Math.max(1, Math.round(h * (srcCanvas.width / w)));
+        let priorArr = useRaw ? rawCutoutMask.bytes : null;
+        let pw = useRaw ? rawCutoutMask.width : srcCanvas.width;
+        let ph = useRaw ? rawCutoutMask.height : srcCanvas.height;
+        if (!priorArr) {
+          const sCtx = srcCanvas.getContext('2d', { willReadFrequently: true });
+          sCtx.drawImage(cutBmp, 0, 0, pw, ph);
+          const sd = sCtx.getImageData(0, 0, pw, ph).data;
+          priorArr = new Uint8Array(pw * ph);
+          for (let i = 0; i < priorArr.length; i++) priorArr[i] = sd[i * 4 + 3];
+        }
+        const outCanvas = document.createElement('canvas');
+        outCanvas.width = w; outCanvas.height = h;
+        const outCtx = outCanvas.getContext('2d', { willReadFrequently: true });
+        const bandCanvas = document.createElement('canvas');
+        bandCanvas.width = w; bandCanvas.height = Math.min(336, h);
+        const bandCtx = bandCanvas.getContext('2d', { willReadFrequently: true });
+        await mod.refineCutoutBands({
+          readBand: (top, rows) => {
+            if (bandCanvas.height !== rows) bandCanvas.height = rows;
+            bandCtx.clearRect(0, 0, w, rows);
+            bandCtx.drawImage(photoBmp, 0, top, w, rows, 0, 0, w, rows);
+            return bandCtx.getImageData(0, 0, w, rows).data;
+          },
+          width: w, height: h, prior: priorArr, priorWidth: pw, priorHeight: ph,
+          options: { guided: true, guidedRadius: 4, despill: despillVal, edgeShift: shiftVal, feather: featherVal },
+          writeBand: (pixels, rows, top) => {
+            const img = outCtx.createImageData(w, rows);
+            img.data.set(pixels);
+            outCtx.putImageData(img, 0, top);
+          },
+        });
+        png = await new Promise((res, rej) => outCanvas.toBlob(b => b ? res(b) : rej(Error('No se pudo exportar el borde ajustado.')), 'image/png'));
+        bandCanvas.width = bandCanvas.height = 1;
+        outCanvas.width = outCanvas.height = 1;
+      } else {
+        const outCanvas = document.createElement('canvas');
+        outCanvas.width = w; outCanvas.height = h;
+        const outCtx = outCanvas.getContext('2d', { willReadFrequently: true });
+        outCtx.drawImage(photoBmp, 0, 0);
+        const imgData = outCtx.getImageData(0, 0, w, h);
+        let alphaFull;
+        if (useRaw) {
+          alphaFull = mod.samplePriorBilinear(rawCutoutMask.bytes, rawCutoutMask.width, rawCutoutMask.height, w, h, 0, h);
+        } else {
+          const cCanvas = document.createElement('canvas');
+          cCanvas.width = w; cCanvas.height = h;
+          const cCtx = cCanvas.getContext('2d', { willReadFrequently: true });
+          cCtx.drawImage(cutBmp, 0, 0);
+          const cd = cCtx.getImageData(0, 0, w, h).data;
+          alphaFull = new Float32Array(w * h);
+          for (let i = 0; i < alphaFull.length; i++) alphaFull[i] = cd[i * 4 + 3] / 255;
+          cCanvas.width = cCanvas.height = 1;
+        }
+        const { rgba } = mod.refineCutoutRgba(imgData.data, alphaFull, w, h, {
+          guided: true,
+          guidedRadius: 4,
+          despill: despillVal,
+          edgeShift: shiftVal,
+          feather: featherVal,
+        });
+        imgData.data.set(rgba);
+        outCtx.putImageData(imgData, 0, 0);
+        png = await new Promise((res, rej) => outCanvas.toBlob(b => b ? res(b) : rej(Error('No se pudo exportar el borde ajustado.')), 'image/png'));
+        outCanvas.width = outCanvas.height = 1;
+      }
+      previousCutout = prior;
+      clearComposite();
+      showCutout(png, { preserveRawMask: true });
+      cutoutRefineStatus.textContent = 'Ajuste de borde aplicado y guardado en el historial.';
+      workspaceStatus.textContent = 'Borde del recorte ajustado.';
+      saveLatestWork();
+    } catch (error) {
+      cutoutRefineStatus.textContent = 'No se pudo aplicar el ajuste: ' + (error?.message || String(error));
+    } finally {
+      photoBmp?.close?.();
+      cutBmp?.close?.();
+      busy(false);
+    }
+  };
+}
+function runVitMatteCutout(backend = 'wasm') {
+  if (editorBusy || !workingPhoto || !cutoutBlob) return;
+  const prior = cutoutBlob;
+  const photo = workingPhoto;
+  const band = vitmatteBand?.value || 'medium';
+  const despill = Number(cutoutDespill?.value ?? 85) / 100;
+  const edgeShift = Number(cutoutShift?.value ?? 0);
+  const feather = Number(cutoutFeather?.value ?? 0);
+  busy(true);
+  vitmatteStatus.textContent = 'Preparando ViTMatte Small en ' + (backend === 'webgpu' ? 'WebGPU' : 'CPU/WASM') + '…';
+  const code = modelWorkerCode('model-worker');
+  const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+  let worker, timeout;
+  const finish = data => {
+    clearTimeout(timeout);
+    worker?.terminate();
+    URL.revokeObjectURL(url);
+    if (!data?.ok && backend === 'webgpu') {
+      busy(false);
+      runVitMatteCutout('wasm');
+      return;
+    }
+    if (data?.ok && data.png) {
+      previousCutout = prior;
+      if (data.rawMask && data.rawMaskWidth && data.rawMaskHeight) {
+        rawCutoutMask = { bytes: data.rawMask, width: data.rawMaskWidth, height: data.rawMaskHeight, photo };
+      }
+      clearComposite();
+      showCutout(data.png, { preserveRawMask: true });
+      vitmatteStatus.textContent = data.message || 'Cabello refinado con ViTMatte.';
+      workspaceStatus.textContent = 'Cabello refinado con ViTMatte.';
+      saveLatestWork();
+    } else {
+      vitmatteStatus.textContent = data?.message || 'No se pudo ejecutar ViTMatte.';
+    }
+    busy(false);
+  };
+  try {
+    worker = new Worker(url, { type: 'module' });
+    worker.onmessage = ({ data }) => {
+      if (consumeModelStorage(data)) return;
+      if (data.phase) vitmatteStatus.textContent = data.phase;
+      else finish(data);
+    };
+    worker.onerror = () => finish({ ok: false, message: 'El navegador interrumpió ViTMatte.' });
+    timeout = setTimeout(() => finish({ ok: false, message: 'ViTMatte superó el tiempo límite.' }), backend === 'webgpu' ? 180000 : 300000);
+    worker.postMessage({ vitmatte: true, backend, photo, cutout: prior, band, despill, edgeShift, feather });
+  } catch (error) {
+    finish({ ok: false, message: error?.message || String(error) });
+  }
+}
+if (cutoutVitmatte) {
+  cutoutVitmatte.onclick = () => {
+    const preferGpu = !!(navigator.gpu && profile?.probeMiB >= 32);
+    runVitMatteCutout(preferGpu ? 'webgpu' : 'wasm');
+  };
+}
+
+function setEraseBrushMode(mode) {
+  eraseBrushMode = mode === 'restore' ? 'restore' : 'erase';
+  if (eraseModeErase) eraseModeErase.setAttribute('aria-pressed', String(eraseBrushMode === 'erase'));
+  if (eraseModeRestore) eraseModeRestore.setAttribute('aria-pressed', String(eraseBrushMode === 'restore'));
+}
+if (eraseModeErase) eraseModeErase.onclick = () => setEraseBrushMode('erase');
+if (eraseModeRestore) eraseModeRestore.onclick = () => setEraseBrushMode('restore');
 
 function paintErase(ctx, width, height, marks) {
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  for (const {size, points} of marks) {
+  for (const {size, points, mode} of marks) {
+    const color = mode === 'restore' ? 'rgba(34,158,92,.47)' : 'rgba(211,47,47,.47)';
+    ctx.fillStyle = ctx.strokeStyle = color;
     const [[x, y], ...rest] = points;
     ctx.lineWidth = size * Math.min(width, height);
     ctx.beginPath();
@@ -4269,7 +4720,6 @@ function showEraseMarks() {
   eraseGuide.height = eraseGuide.clientHeight;
   const ctx = eraseGuide.getContext('2d');
   ctx.clearRect(0, 0, eraseGuide.width, eraseGuide.height);
-  ctx.fillStyle = ctx.strokeStyle = 'rgba(211,47,47,.47)';
   if (typeof displayedFrameBox !== 'undefined' && displayedFrameBox && typeof frameImage !== 'undefined' && frameImage && typeof applyFrameTransform === 'function') {
     ctx.save();
     applyFrameTransform(ctx, displayedFrameBox, eraseGuide.width, eraseGuide.height, frameImage.naturalWidth, frameImage.naturalHeight);
@@ -4282,7 +4732,7 @@ function showEraseMarks() {
 function setEraseMode(enabled) {
   eraseMode = enabled;
   eraseToggle.setAttribute('aria-pressed', String(enabled));
-  eraseToggle.textContent = enabled ? 'Cancelar marcas' : 'Quitar restos del fondo';
+  eraseToggle.textContent = enabled ? 'Cancelar marcas' : 'Editar máscara con pincel';
   eraseOptions.hidden = eraseGuide.hidden = !enabled;
   if (!enabled) {
     eraseStrokes = [];
@@ -4311,7 +4761,7 @@ function initEraseBrush() {
       isBrushMode: () => eraseMode && !eraseToggle.disabled,
       canStart: () => eraseMode && !eraseToggle.disabled && !globalThis.showingBefore,
       onStrokeStart: event => {
-        activeErase = {size: Number(eraseSize.value) / 1000, points: [erasePoint(event)]};
+        activeErase = {size: Number(eraseSize.value) / 1000, mode: eraseBrushMode, points: [erasePoint(event)]};
         eraseStrokes.push(activeErase);
         eraseApply.disabled = false;
         showEraseMarks();
@@ -4331,7 +4781,7 @@ function initEraseBrush() {
   } else {
     eraseGuide.onpointerdown = event => {
       if (!eraseMode || activeErase || event.button !== 0 || eraseToggle.disabled) return;
-      activeErase = {size: Number(eraseSize.value) / 1000, points: [erasePoint(event)]};
+      activeErase = {size: Number(eraseSize.value) / 1000, mode: eraseBrushMode, points: [erasePoint(event)]};
       eraseStrokes.push(activeErase);
       eraseGuide.setPointerCapture(event.pointerId);
       eraseApply.disabled = false;
@@ -4350,20 +4800,24 @@ eraseToggle.onclick = () => {
   eraseStatus.textContent = '';
   setEraseMode(!eraseMode);
 };
-function showCutout(png) {
+function showCutout(png, { preserveRawMask = false } = {}) {
   clearBackgroundColorEdit();
   clearMesh();
   closeFraming();
   frameCutout.hidden = false;
+  if (!preserveRawMask) rawCutoutMask = null;
+  liveRefineCache = null;
   cutoutBlob = png;
   if (outputUrl) URL.revokeObjectURL(outputUrl);
   outputUrl = URL.createObjectURL(png);
+  revokeLiveRefinePreview();
   after.src = outputUrl;
   after.closest('figure').hidden = false;
   composition.hidden = false;
   maskTools.hidden = false;
   download.href = outputUrl;
   download.hidden = false;
+  resetCutoutRefineControls({ restoreSrc: false });
   refreshMeshControls();
   refreshComposeControls();
   backgroundColorControls();
@@ -4376,13 +4830,13 @@ eraseApply.onclick = async () => {
   busy(true);
   let bitmap;
   try {
-    const {image:png}=await runRepairJob('pixelEdit',{photo:prior,marks,kind:'erase'},eraseStatus);
+    const {image:png}=await runRepairJob('pixelEdit',{photo:prior,sourcePhoto:workingPhoto,marks,kind:'erase'},eraseStatus);
     previousCutout = prior;
     clearComposite();
     showCutout(png);
-    eraseStatus.textContent = 'Recorte corregido.';
-  } catch {
-    eraseStatus.textContent = 'No se pudo aplicar el borrado.';
+    eraseStatus.textContent = marks.some(m=>m.mode==='restore') ? 'Retoque de máscara aplicado (borrado / cabello recuperado).' : 'Recorte corregido.';
+  } catch (error) {
+    eraseStatus.textContent = 'No se pudo aplicar el pincel. ' + (error?.message || '');
   } finally {
     bitmap?.close();
     busy(false);
@@ -4394,7 +4848,7 @@ eraseUndo.onclick = () => {
   clearComposite();
   showCutout(previousCutout);
   previousCutout = undefined;
-  eraseStatus.textContent = 'Se deshizo el último borrado.';
+  eraseStatus.textContent = 'Se deshizo el último retoque.';
   busy(false);
 };
 const fine = document.querySelector('#fine');
@@ -4962,6 +5416,10 @@ function clearOutput() {
   closeFraming();
   frameCutout.hidden = true;
   previousCutout = undefined;
+  rawCutoutMask = null;
+  liveRefineCache = null;
+  if (typeof vitmatteStatus !== 'undefined' && vitmatteStatus) vitmatteStatus.textContent = '';
+  if (typeof resetCutoutRefineControls === 'function') resetCutoutRefineControls({ restoreSrc: false });
   maskTools.hidden = true;
   eraseStatus.textContent = '';
   setEraseMode(false);
@@ -5651,6 +6109,7 @@ function busy(value) {
   if (autoFrameButton) autoFrameButton.disabled = value || !frameImage;
   if (autoFrameMargin) autoFrameMargin.disabled = value;
   if (typeof refreshInterpolateControls === 'function') refreshInterpolateControls();
+  if (typeof syncCutoutRefineLabels === 'function') syncCutoutRefineLabels();
 }
 picker.onchange = () => {
   const file=picker.files[0];
@@ -5773,7 +6232,7 @@ function runModel(backend, note = '', photo, portrait = false, birefnet = false)
   const code = modelWorkerCode('model-worker');
   const url = URL.createObjectURL(new Blob([code], {type: 'text/javascript'}));
   let worker, timeout;
-  const finish = ({ok, message, png}) => {
+  const finish = ({ok, message, png, rawMask, rawMaskWidth, rawMaskHeight}) => {
     clearTimeout(timeout);
     worker?.terminate();
     URL.revokeObjectURL(url);
@@ -5794,7 +6253,10 @@ function runModel(backend, note = '', photo, portrait = false, birefnet = false)
     feedback.textContent = note + message;
     if (png) {
       if (portrait || birefnet) clearOutput();
-      showCutout(png);
+      if (rawMask && rawMaskWidth && rawMaskHeight) {
+        rawCutoutMask = { bytes: rawMask, width: rawMaskWidth, height: rawMaskHeight, photo: photo || workingPhoto };
+      }
+      showCutout(png, { preserveRawMask: true });
     }
     busy(false);
   };
