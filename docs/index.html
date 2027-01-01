@@ -18,6 +18,7 @@
 <script src="./history-store.js?v=2"></script>
 <script src="./interpolation-blend.js?v=1"></script>
 <script src="./auto-frame.js?v=1"></script>
+<script src="./drive-upload.js?v=1"></script>
 <script>
 // Enable shared-memory WASM on next reload; never interrupt a live edit.
 if('serviceWorker' in navigator && window.isSecureContext){
@@ -59,11 +60,36 @@ main.agarsito-editor {position:fixed;inset:0;width:100%;max-width:100%;height:10
 .agarsito-editor [hidden] {display:none!important}
 .editor-header {position:relative;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:nowrap;min-height:44px;width:100%;padding:4px 8px;background:#16201c;color:#eef3ef;border-bottom:1px solid #26342e;z-index:25;box-sizing:border-box;touch-action:manipulation}
 .editor-header h1 {font-size:1rem;font-weight:700;margin:0;letter-spacing:-.02em;white-space:nowrap;flex:0 0 auto;color:#f3f7f4}
-.editor-header-actions {display:flex;align-items:center;gap:5px;min-width:0;flex:0 1 auto;justify-content:flex-end}
+.editor-header-actions {display:flex;align-items:center;gap:5px;min-width:0;flex:0 1 auto;justify-content:flex-end;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.editor-header-actions::-webkit-scrollbar {display:none}
 .editor-header-file {position:relative;display:inline-flex;align-items:center;justify-content:center;font:600 .76rem/1 system-ui;color:#162a22;background:#dce9df;border-radius:7px;padding:.47rem .66rem;cursor:pointer;white-space:nowrap;flex:0 0 auto;user-select:none}
 .editor-header-file input[type=file] {position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0;padding:0;cursor:pointer}
 .editor-header button {font-size:.76rem;font-weight:600;padding:.45rem .62rem;border-radius:7px;margin:0;white-space:nowrap;background:#274d3f;color:#f4f8f5;border:1px solid rgba(255,255,255,.12);cursor:pointer;flex:0 0 auto}
 .editor-header #export-workspace {background:#2e6f54;color:#fff;border-color:rgba(255,255,255,.2)}
+.editor-drive-group {display:inline-flex;align-items:stretch;flex:0 0 auto;border-radius:7px;background:#214a6a;border:1px solid rgba(255,255,255,.16)}
+.editor-drive-group #drive-upload-btn {background:transparent;border:0;border-radius:7px 0 0 7px;padding:.45rem .52rem;color:#f4f8ff}
+.editor-drive-group #drive-upload-btn.is-disconnected {color:#d8e7f4}
+.editor-drive-group #drive-upload-btn.is-uploaded {background:#1e7a4e;color:#fff}
+.editor-drive-menu {position:static;flex:0 0 auto;margin:0;display:flex}
+.editor-drive-menu > summary {list-style:none;display:inline-flex;align-items:center;justify-content:center;font-size:.72rem;font-weight:700;padding:.43rem .38rem;border-radius:0 7px 7px 0;background:rgba(0,0,0,.18);color:#e9f2fa;cursor:pointer;border-left:1px solid rgba(255,255,255,.16);user-select:none}
+.editor-drive-menu > summary::-webkit-details-marker {display:none}
+.editor-drive-popover {position:absolute;right:8px;top:calc(100% + 4px);width:min(340px,calc(100vw - 16px));max-height:min(78dvh,480px);overflow-y:auto;padding:12px;border-radius:10px;background:#f8faf6;color:#1b2c25;border:1px solid #c5d4c9;box-shadow:0 12px 32px rgba(0,0,0,.42);z-index:42;font-size:.78rem;line-height:1.4;box-sizing:border-box}
+.editor-drive-popover p {margin:0 0 8px;color:#395047}
+.editor-drive-popover button {background:#244e3e;color:#fff;border:0;border-radius:7px;padding:.48rem .68rem;font-size:.78rem;font-weight:600;cursor:pointer}
+.editor-drive-popover button.drive-btn-secondary {background:#dce7de;color:#214034}
+.editor-drive-popover button.drive-btn-danger {background:#992e2e;color:#fff}
+.editor-drive-popover .drive-row {display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.editor-drive-popover .drive-row > button {flex:1 1 auto}
+.editor-drive-popover input[type=text],.editor-drive-popover input[type=url] {width:100%;box-sizing:border-box;padding:.45rem .55rem;margin:2px 0 8px;border:1px solid #b9c9be;border-radius:7px;font:inherit;font-size:.78rem;background:#fff;color:#182521}
+.editor-drive-popover label {display:block;font-weight:600;color:#22382f;margin:6px 0 2px}
+.editor-drive-popover label.drive-check {display:flex;align-items:flex-start;gap:6px;font-weight:500;margin:8px 0;cursor:pointer}
+.editor-drive-popover label.drive-check input {margin:2px 0 0;flex:0 0 auto}
+.editor-drive-popover details {margin-top:8px;padding-top:8px;border-top:1px solid #d5e0d7}
+.editor-drive-popover summary {cursor:pointer;font-weight:600;color:#214a6a;margin-bottom:4px}
+.editor-drive-popover .drive-status {margin:8px 0 0;padding:6px 8px;border-radius:7px;background:#e8efe9;color:#1f3d31;font-size:.74rem;overflow-wrap:anywhere}
+.editor-drive-popover .drive-status:empty {display:none}
+.editor-drive-popover .drive-link {display:inline-flex;align-items:center;justify-content:center;width:100%;box-sizing:border-box;padding:.46rem .68rem;margin:4px 0 8px;border-radius:7px;background:#214a6a;color:#fff;text-decoration:none;font-weight:600}
+.editor-drive-popover .drive-link[aria-disabled=true] {opacity:.45;pointer-events:none}
 .editor-storage-menu {position:static;flex:0 0 auto;margin:0}
 .editor-storage-menu > summary {list-style:none;font-size:.75rem;font-weight:600;padding:.43rem .52rem;border-radius:7px;background:rgba(255,255,255,.08);color:#d7e3dc;cursor:pointer;white-space:nowrap;border:1px solid rgba(255,255,255,.12);user-select:none}
 .editor-storage-menu > summary::-webkit-details-marker {display:none}
@@ -153,15 +179,17 @@ main.agarsito-editor {position:fixed;inset:0;width:100%;max-width:100%;height:10
 .editor-legacy {display:none!important}
 @media(max-width:480px) {
   .editor-header {padding:4px 6px;gap:4px}
-  .editor-header h1 {font-size:.92rem}
-  .editor-header-file {padding:.43rem .54rem;font-size:.73rem}
-  .editor-header button {padding:.42rem .5rem;font-size:.72rem}
-  .editor-storage-menu > summary {padding:.4rem .46rem;font-size:.72rem}
+  .editor-header h1 {font-size:.86rem}
+  .editor-header-file {padding:.42rem .48rem;font-size:.71rem}
+  .editor-header button {padding:.41rem .44rem;font-size:.71rem}
+  .editor-drive-group #drive-upload-btn {padding:.41rem .42rem;font-size:.71rem}
+  .editor-drive-menu > summary {padding:.39rem .32rem;font-size:.68rem}
+  .editor-storage-menu > summary {padding:.39rem .4rem;font-size:.7rem}
   .stage-hud button {padding:.38rem .48rem;font-size:.72rem}
   #toggle-options {padding:.44rem .56rem;font-size:.72rem}
   .editor-tabs button {padding:.44rem .6rem;font-size:.75rem}
 }
-@media(pointer:coarse){.editor-panel select,.editor-panel input[type=text],.editor-panel input[type=number],.editor-panel input[type=search]{font-size:16px}}
+@media(pointer:coarse){.editor-panel select,.editor-panel input[type=text],.editor-panel input[type=number],.editor-panel input[type=search],.editor-drive-popover input[type=text],.editor-drive-popover input[type=url]{font-size:16px}}
 </style>
 <main>
 <h1>Quitar fondo</h1>
@@ -4873,9 +4901,11 @@ function showMesh(png,preview) {
   meshView.hidden = useMesh.hidden = false;
   saveMesh.href = meshUrl;
 }
+let activeMeshNumber = '', cleanDesignBeforeMesh;
 catalogMesh.oninput = () => {
   clearMesh();
   refreshMeshControls();
+  if (typeof refreshDriveUi === 'function') refreshDriveUi();
 };
 // A mesh is designed for the final visible canvas, not for the uncropped source.
 // Materialize the chosen frame once, before drawing the overlay (including transparent margins).
@@ -4913,6 +4943,7 @@ meshButton.onclick = async () => {
   try {
     const overlay=await catalogAsset('mallas',number);
     const base=await prepareMeshBase(source);
+    const branch = typeof resolveDriveBranch === 'function' ? resolveDriveBranch(number) : null;
     url=URL.createObjectURL(new Blob([modelWorkerCode('restore-worker')],{type:'text/javascript'}));
     worker=new Worker(url,{type:'module'});
     const {png,preview,width,height}=await new Promise((resolve,reject)=>{
@@ -4932,8 +4963,16 @@ meshButton.onclick = async () => {
       watch();
       worker.postMessage({meshJob:{photo:base.photo,overlay}});
     });
+    if (branch) {
+      if (!cleanDesignBeforeMesh) cleanDesignBeforeMesh = base.photo;
+      activeMeshNumber = branch.number;
+    } else {
+      activeMeshNumber = '';
+      cleanDesignBeforeMesh = undefined;
+    }
     commitMeshBase(base);
     showMesh(png,preview);
+    if (typeof refreshDriveUi === 'function') refreshDriveUi();
     meshStatus.textContent='Malla aplicada: '+width+' × '+height+' px.';
   } catch(error) {
     clearMesh();
@@ -6000,6 +6039,7 @@ function busy(value) {
   if (autoFrameMargin) autoFrameMargin.disabled = value;
   if (typeof refreshInterpolateControls === 'function') refreshInterpolateControls();
   if (typeof syncCutoutRefineLabels === 'function') syncCutoutRefineLabels();
+  if (typeof refreshDriveUi === 'function') refreshDriveUi();
 }
 picker.onchange = () => {
   const file=picker.files[0];
@@ -6011,12 +6051,15 @@ picker.onchange = () => {
   rememberWorkspaceChange();
   draftBackground=undefined;
   background.value='';
+  activeMeshNumber='';
+  cleanDesignBeforeMesh=undefined;
   if (typeof setInitialPhoto === 'function') setInitialPhoto(file);
   if (typeof setShowingBefore === 'function') setShowingBefore(false);
   if (typeof resetInterpolateState === 'function') resetInterpolateState();
   globalThis.stageViewport?.reset?.();
   setWorkingPhoto(file,file.name || 'Foto original');
   selectWorkspaceTool('frame');
+  if (typeof refreshDriveUi === 'function') refreshDriveUi();
   saveLatestWork();
 };
 
@@ -6486,6 +6529,24 @@ const resumeEdit = document.createElement('button');
 resumeEdit.type = 'button';
 resumeEdit.textContent = 'Recuperar';
 resumeEdit.hidden = true;
+const driveGroup = document.createElement('div');
+driveGroup.className = 'editor-drive-group';
+const driveUploadBtn = document.createElement('button');
+driveUploadBtn.id = 'drive-upload-btn';
+driveUploadBtn.type = 'button';
+driveUploadBtn.textContent = '☁ Drive';
+driveUploadBtn.title = 'Conectar Google Drive o subir diseño según el número de malla (1=SCZ, 2=LPZ, 3=CBBA)';
+const driveMenu = document.createElement('details');
+driveMenu.id = 'drive-menu';
+driveMenu.className = 'editor-drive-menu';
+const driveMenuSummary = document.createElement('summary');
+driveMenuSummary.textContent = '▾';
+driveMenuSummary.title = 'Opciones y configuración de Google Drive';
+driveMenuSummary.setAttribute('aria-label', 'Configuración de Google Drive');
+const drivePopover = document.createElement('div');
+drivePopover.className = 'editor-drive-popover';
+driveMenu.append(driveMenuSummary, drivePopover);
+driveGroup.append(driveUploadBtn, driveMenu);
 const exportWorkspace = document.createElement('button');
 exportWorkspace.id = 'export-workspace';
 exportWorkspace.type = 'button';
@@ -6496,7 +6557,7 @@ pickerLabel.className = 'editor-header-file';
 pickerLabel.textContent = 'Foto';
 pickerLabel.title = 'Elegir foto';
 pickerLabel.append(picker);
-headerActions.append(pickerLabel,resumeEdit,exportWorkspace);
+headerActions.append(pickerLabel,resumeEdit,driveGroup,exportWorkspace);
 header.append(title,headerActions);
 
 const workspaceBody = document.createElement('div');
@@ -7142,6 +7203,7 @@ function syncWorkspaceView() {
   exportWorkspace.disabled = editorBusy || !workingPhoto;
   resumeEdit.disabled = editorBusy;
   stageCompareBtn.disabled = !initialPhoto;
+  if (typeof refreshDriveUi === 'function') refreshDriveUi();
   if (!workingPhoto && photoStatus.textContent) workspaceStatus.textContent = photoStatus.textContent;
   if (eraseMode) showEraseMarks();
   else eraseGuide.hidden = true;
@@ -7338,7 +7400,7 @@ function latestWork() {
     sliderStates:snapshotSliderStates(),
     colors:colorSliders.map(slider=>slider.value),showColor:compareColor.checked,backgroundColorIsolated:!!backgroundColorEdit,
     restoration:restoreDraftData ? {...restoreDraftData,showImproved:compareRestoration.checked,strength:restoreStrength.value} : undefined,
-    catalogBackground:catalogBackground.value,catalogMesh:catalogMesh.value,background:background.files[0] || draftBackground,
+    catalogBackground:catalogBackground.value,catalogMesh:catalogMesh.value,activeMeshNumber,cleanDesignBeforeMesh,background:background.files[0] || draftBackground,
     strokes,marking,eraseStrokes,eraseMode,selector:selectionHistoryController?.snapshot()
   };
 }
@@ -7528,6 +7590,9 @@ async function recoverWork(draft, { preserveHistory = false } = {}) {
       draftBackground=draft.background;
       catalogBackground.value=draft.catalogBackground || '';
       catalogMesh.value=draft.catalogMesh || '';
+      activeMeshNumber=draft.activeMeshNumber || '';
+      cleanDesignBeforeMesh=draft.cleanDesignBeforeMesh;
+      if (typeof refreshDriveUi === 'function') refreshDriveUi();
       standaloneEdge=!!draft.standaloneEdge;
       if (draft.composedResult || standaloneEdge) {
         composition.hidden=false;
@@ -7690,17 +7755,433 @@ async function exportFramePixels(photo,box,frameSourceSize){
  }finally{worker?.terminate();if(url)URL.revokeObjectURL(url);}
 }
 
+const driveController = typeof createDriveController === 'function'
+  ? createDriveController({ onChange: () => { if (typeof refreshDriveUi === 'function') refreshDriveUi(); } })
+  : null;
+globalThis.driveController = driveController;
+let driveUploadBusy = false;
+let driveLastUploadRef = null;
+
+function selectedMeshBranchNumber() {
+  if (typeof resolveDriveBranch !== 'function') return '';
+  return resolveDriveBranch(catalogMesh.value.trim())?.number
+    || resolveDriveBranch(activeMeshNumber)?.number
+    || '';
+}
+function hasAppliedCatalogMesh() {
+  if (typeof resolveDriveBranch !== 'function') return false;
+  return Boolean(resolveDriveBranch(activeMeshNumber) && (meshResult || cleanDesignBeforeMesh));
+}
+function currentFormatLabel() {
+  const val = format?.value || '';
+  if (!val || val === 'original') return '';
+  const opt = format.options?.[format.selectedIndex];
+  return (opt?.textContent || val).trim();
+}
+
+const driveAccountText = document.createElement('p');
+const driveAuthRow = document.createElement('div');
+driveAuthRow.className = 'drive-row';
+const driveSignInBtn = document.createElement('button');
+driveSignInBtn.type = 'button';
+driveSignInBtn.id = 'drive-signin-btn';
+driveSignInBtn.textContent = 'Iniciar sesión con Google';
+const driveSignOutBtn = document.createElement('button');
+driveSignOutBtn.type = 'button';
+driveSignOutBtn.id = 'drive-signout-btn';
+driveSignOutBtn.className = 'drive-btn-danger';
+driveSignOutBtn.textContent = 'Cerrar sesión';
+driveSignOutBtn.hidden = true;
+driveAuthRow.append(driveSignInBtn, driveSignOutBtn);
+
+const driveOpenRootLink = document.createElement('a');
+driveOpenRootLink.id = 'drive-open-root';
+driveOpenRootLink.className = 'drive-link';
+driveOpenRootLink.target = '_blank';
+driveOpenRootLink.rel = 'noopener noreferrer';
+driveOpenRootLink.textContent = 'Abrir carpeta Agarsito Diseños en Drive';
+driveOpenRootLink.setAttribute('aria-disabled', 'true');
+
+const driveQuotaHint = document.createElement('p');
+driveQuotaHint.style.fontSize = '.72rem';
+driveQuotaHint.textContent = 'Iniciá sesión con tu cuenta de 5 TB y compartí la carpeta «Agarsito Diseños» con tu otra cuenta de 15 GB (como acceso directo). Las 3 subcarpetas se crean solas.';
+
+const driveAutoLabel = document.createElement('label');
+driveAutoLabel.className = 'drive-check';
+const driveAutoCheck = document.createElement('input');
+driveAutoCheck.id = 'drive-auto-upload';
+driveAutoCheck.type = 'checkbox';
+driveAutoCheck.checked = true;
+const driveAutoSpan = document.createElement('span');
+driveAutoSpan.textContent = 'Subir sin malla automáticamente al descargar con malla';
+driveAutoLabel.append(driveAutoCheck, driveAutoSpan);
+
+const driveConfigDetails = document.createElement('details');
+driveConfigDetails.id = 'drive-config-details';
+const driveConfigSummary = document.createElement('summary');
+driveConfigSummary.textContent = 'Configuración de Google Cloud';
+
+const driveRedirectLabel = document.createElement('label');
+driveRedirectLabel.setAttribute('for', 'drive-redirect-uri');
+driveRedirectLabel.textContent = 'URI de redireccionamiento autorizado';
+const driveRedirectInput = document.createElement('input');
+driveRedirectInput.id = 'drive-redirect-uri';
+driveRedirectInput.type = 'url';
+driveRedirectInput.readOnly = true;
+const driveCopyUriBtn = document.createElement('button');
+driveCopyUriBtn.type = 'button';
+driveCopyUriBtn.id = 'drive-copy-uri';
+driveCopyUriBtn.className = 'drive-btn-secondary';
+driveCopyUriBtn.textContent = 'Copiar URI';
+driveCopyUriBtn.style.width = '100%';
+driveCopyUriBtn.style.marginBottom = '8px';
+
+const driveClientIdLabel = document.createElement('label');
+driveClientIdLabel.setAttribute('for', 'drive-client-id');
+driveClientIdLabel.textContent = 'Client ID de OAuth 2.0 (Aplicación web)';
+const driveClientIdInput = document.createElement('input');
+driveClientIdInput.id = 'drive-client-id';
+driveClientIdInput.type = 'text';
+driveClientIdInput.placeholder = '123456-abc.apps.googleusercontent.com';
+driveClientIdInput.autocomplete = 'off';
+driveClientIdInput.spellcheck = false;
+
+const driveManualLabel = document.createElement('label');
+driveManualLabel.className = 'drive-check';
+const driveManualCheck = document.createElement('input');
+driveManualCheck.id = 'drive-manual-scope';
+driveManualCheck.type = 'checkbox';
+const driveManualSpan = document.createElement('span');
+driveManualSpan.textContent = 'Usar carpetas creadas manualmente (permiso amplio)';
+driveManualLabel.append(driveManualCheck, driveManualSpan);
+
+const driveFolderInputs = {};
+const driveFolderWrap = document.createElement('div');
+driveFolderWrap.hidden = true;
+for (const key of ['1', '2', '3']) {
+  const b = typeof resolveDriveBranch === 'function' ? resolveDriveBranch(key) : null;
+  const lbl = document.createElement('label');
+  lbl.setAttribute('for', 'drive-folder-' + key);
+  lbl.textContent = 'ID carpeta ' + (b ? b.name : key) + ' (opcional)';
+  const inp = document.createElement('input');
+  inp.id = 'drive-folder-' + key;
+  inp.type = 'text';
+  inp.placeholder = 'Folder ID de Drive';
+  inp.autocomplete = 'off';
+  driveFolderInputs[key] = inp;
+  driveFolderWrap.append(lbl, inp);
+}
+
+const driveSaveConfigBtn = document.createElement('button');
+driveSaveConfigBtn.type = 'button';
+driveSaveConfigBtn.id = 'drive-save-config';
+driveSaveConfigBtn.textContent = 'Guardar configuración';
+driveSaveConfigBtn.style.width = '100%';
+
+driveConfigDetails.append(
+  driveConfigSummary,
+  driveRedirectLabel,
+  driveRedirectInput,
+  driveCopyUriBtn,
+  driveClientIdLabel,
+  driveClientIdInput,
+  driveManualLabel,
+  driveFolderWrap,
+  driveSaveConfigBtn,
+);
+
+const driveStatus = document.createElement('p');
+driveStatus.id = 'drive-status';
+driveStatus.className = 'drive-status';
+driveStatus.setAttribute('role', 'status');
+
+drivePopover.append(
+  driveAccountText,
+  driveAuthRow,
+  driveOpenRootLink,
+  driveQuotaHint,
+  driveAutoLabel,
+  driveConfigDetails,
+  driveStatus,
+);
+
+driveMenu.addEventListener('toggle', () => {
+  if (driveMenu.open && typeof storageDetails !== 'undefined') storageDetails.open = false;
+  refreshDriveUi();
+});
+storageDetails.addEventListener('toggle', () => {
+  if (storageDetails.open) driveMenu.open = false;
+});
+document.addEventListener('pointerdown', event => {
+  if (driveMenu.open && !driveGroup.contains(event.target)) driveMenu.open = false;
+});
+
+function setDriveStatus(text) {
+  driveStatus.textContent = text || '';
+}
+
+function hydrateDriveConfigFields() {
+  if (!driveController) return;
+  const cfg = driveController.getConfig();
+  driveRedirectInput.value = driveController.getRedirectUri();
+  driveClientIdInput.value = cfg.clientId || '';
+  driveAutoCheck.checked = cfg.autoUploadOnMeshDownload !== false;
+  driveManualCheck.checked = !!cfg.manualScope;
+  driveFolderWrap.hidden = !cfg.manualScope;
+  for (const key of ['1', '2', '3']) driveFolderInputs[key].value = cfg.folders[key] || '';
+}
+hydrateDriveConfigFields();
+
+function refreshDriveUi() {
+  if (!driveController) {
+    driveGroup.hidden = true;
+    return;
+  }
+  const st = driveController.getState();
+  const branchNum = selectedMeshBranchNumber();
+  const branch = branchNum && typeof resolveDriveBranch === 'function' ? resolveDriveBranch(branchNum) : null;
+  const isUploadedCurrent = Boolean(
+    branch && workingPhoto && driveLastUploadRef &&
+    driveLastUploadRef.photo === workingPhoto &&
+    driveLastUploadRef.branch === branch.number
+  );
+
+  driveUploadBtn.disabled = editorBusy || driveUploadBusy;
+  driveUploadBtn.classList.toggle('is-disconnected', !st.signedIn);
+  driveUploadBtn.classList.toggle('is-uploaded', st.signedIn && isUploadedCurrent && !driveUploadBusy);
+  if (!driveUploadBusy) {
+    if (!st.signedIn) driveUploadBtn.textContent = '☁ Drive';
+    else if (branch) driveUploadBtn.textContent = '☁ ' + branch.short + (isUploadedCurrent ? ' ✓' : '');
+    else driveUploadBtn.textContent = '☁ Subir';
+  }
+  driveUploadBtn.title = !st.signedIn
+    ? 'Iniciar sesión en Google Drive'
+    : branch
+      ? 'Subir diseño a ' + branch.name + ' (Malla ' + branch.number + ')'
+      : 'Elegí 1 (Santa Cruz), 2 (La Paz) o 3 (Cochabamba) en Malla para subir';
+
+  if (st.signedIn) {
+    driveAccountText.textContent = st.email
+      ? 'Conectado como ' + st.email
+      : 'Sesión iniciada en Google Drive.';
+    driveSignInBtn.textContent = 'Cambiar cuenta';
+    driveSignOutBtn.hidden = false;
+  } else {
+    driveAccountText.textContent = st.config.clientId
+      ? 'Sin sesión iniciada. Tocá «Iniciar sesión con Google» para subir diseños.'
+      : 'Configurá tu Client ID de Google Cloud una sola vez para activar la subida.';
+    driveSignInBtn.textContent = 'Iniciar sesión con Google';
+    driveSignOutBtn.hidden = true;
+  }
+
+  if (st.config.rootFolderId) {
+    driveOpenRootLink.href = 'https://drive.google.com/drive/folders/' + encodeURIComponent(st.config.rootFolderId);
+    driveOpenRootLink.setAttribute('aria-disabled', 'false');
+  } else {
+    driveOpenRootLink.removeAttribute('href');
+    driveOpenRootLink.setAttribute('aria-disabled', 'true');
+  }
+  driveAutoCheck.checked = st.config.autoUploadOnMeshDownload !== false;
+  driveSignInBtn.disabled = driveUploadBusy;
+  driveSignOutBtn.disabled = driveUploadBusy;
+}
+globalThis.refreshDriveUi = refreshDriveUi;
+
+driveManualCheck.onchange = () => {
+  driveFolderWrap.hidden = !driveManualCheck.checked;
+};
+driveAutoCheck.onchange = () => {
+  driveController?.updateConfig({ autoUploadOnMeshDownload: driveAutoCheck.checked });
+};
+driveCopyUriBtn.onclick = async () => {
+  const uri = driveRedirectInput.value;
+  try {
+    await navigator.clipboard.writeText(uri);
+    setDriveStatus('URI copiada al portapapeles.');
+  } catch {
+    driveRedirectInput.select();
+    setDriveStatus('Seleccioná y copiá manualmente la URI.');
+  }
+};
+driveSaveConfigBtn.onclick = () => {
+  if (!driveController) return;
+  const folders = {};
+  for (const key of ['1', '2', '3']) folders[key] = driveFolderInputs[key].value.trim();
+  const prevManual = driveController.getConfig().manualScope;
+  driveController.updateConfig({
+    clientId: driveClientIdInput.value.trim(),
+    manualScope: driveManualCheck.checked,
+    folders,
+    ...(prevManual !== driveManualCheck.checked ? { rootFolderId: '' } : {}),
+  });
+  setDriveStatus('Configuración guardada en este navegador.');
+};
+driveSignInBtn.onclick = async () => {
+  if (!driveController || driveUploadBusy) return;
+  if (!driveController.getConfig().clientId) {
+    driveConfigDetails.open = true;
+    setDriveStatus('Pegá tu Client ID de Google Cloud y tocá «Guardar configuración».');
+    driveClientIdInput.focus();
+    return;
+  }
+  driveUploadBusy = true;
+  refreshDriveUi();
+  setDriveStatus('Abriendo inicio de sesión de Google…');
+  try {
+    const sess = await driveController.signIn();
+    setDriveStatus('Conectado' + (sess.email ? ' como ' + sess.email : '') + '. Preparando carpetas…');
+    await driveController.ensureBranchFolders();
+    setDriveStatus('Listo: carpetas Santa Cruz, La Paz y Cochabamba preparadas.');
+  } catch (error) {
+    setDriveStatus(error?.message || 'No se pudo iniciar sesión en Google Drive.');
+  } finally {
+    driveUploadBusy = false;
+    refreshDriveUi();
+  }
+};
+driveSignOutBtn.onclick = async () => {
+  if (!driveController || driveUploadBusy) return;
+  await driveController.signOut();
+  driveLastUploadRef = null;
+  setDriveStatus('Sesión cerrada.');
+  refreshDriveUi();
+};
+
+async function runDriveUpload({ blob, meshNumber, cleanOfMesh = false, skipIfDuplicate = false, prefix = '' }) {
+  driveUploadBusy = true;
+  refreshDriveUi();
+  try {
+    const result = await driveController.uploadBlob({
+      blob,
+      meshNumber,
+      originalName: workingPhoto?.name || 'diseno',
+      formatLabel: currentFormatLabel(),
+      cleanOfMesh,
+      skipIfDuplicate,
+      onProgress: pct => {
+        driveUploadBtn.textContent = '☁ ' + pct + '%';
+        setDriveStatus('Subiendo a Drive… ' + pct + ' %');
+      },
+    });
+    if (result.skipped) {
+      const msg = (prefix ? prefix + ' · ' : '') + 'Ya estaba subido' + (cleanOfMesh ? ' sin malla' : '') + ' en ' + result.branch.name + ' ✓';
+      workspaceStatus.textContent = msg;
+      setDriveStatus(msg);
+    } else {
+      driveLastUploadRef = { photo: workingPhoto, branch: result.branch.number };
+      const msg = (prefix ? prefix + ' · ' : '') + 'Subido' + (cleanOfMesh ? ' sin malla' : '') + ' a ' + result.branch.name + ' ✓';
+      workspaceStatus.textContent = msg;
+      setDriveStatus(msg + ' (' + result.name + ')');
+    }
+    return result;
+  } finally {
+    driveUploadBusy = false;
+    refreshDriveUi();
+  }
+}
+
+driveUploadBtn.onclick = async () => {
+  if (!driveController || editorBusy || driveUploadBusy) return;
+  if (!driveController.getConfig().clientId) {
+    driveMenu.open = true;
+    driveConfigDetails.open = true;
+    setDriveStatus('Pegá tu Client ID de Google Cloud para conectar Drive.');
+    driveClientIdInput.focus();
+    return;
+  }
+  if (!driveController.isSignedIn()) {
+    driveUploadBusy = true;
+    refreshDriveUi();
+    setDriveStatus('Abriendo inicio de sesión de Google…');
+    try {
+      const sess = await driveController.signIn();
+      await driveController.ensureBranchFolders();
+      const readyMsg = 'Conectado' + (sess.email ? ' como ' + sess.email : '') + '.';
+      setDriveStatus(readyMsg);
+      workspaceStatus.textContent = readyMsg;
+    } catch (error) {
+      setDriveStatus(error?.message || 'No se pudo iniciar sesión en Google Drive.');
+      driveMenu.open = true;
+      return;
+    } finally {
+      driveUploadBusy = false;
+      refreshDriveUi();
+    }
+    if (!workingPhoto || !selectedMeshBranchNumber()) return;
+  }
+  if (!workingPhoto) {
+    workspaceStatus.textContent = 'Cargá una foto primero para subir a Drive.';
+    setDriveStatus('Cargá una foto primero para subir a Drive.');
+    return;
+  }
+  const branchNum = selectedMeshBranchNumber();
+  if (!branchNum) {
+    const msg = 'Escribí 1 (Santa Cruz), 2 (La Paz) o 3 (Cochabamba) en la casilla de Malla.';
+    workspaceStatus.textContent = msg;
+    setDriveStatus(msg);
+    setOptionsOpen(true);
+    switchWorkspaceTool('mesh');
+    catalogMesh.focus();
+    return;
+  }
+  busy(true);
+  try {
+    const draft = await workspaceOutput();
+    const blob = draft.cutoutActive ? draft.cutout : draft.photo;
+    await runDriveUpload({ blob, meshNumber: branchNum, cleanOfMesh: false, skipIfDuplicate: false });
+  } catch (error) {
+    const msg = 'No se pudo subir a Drive: ' + (error?.message || String(error));
+    workspaceStatus.textContent = msg;
+    setDriveStatus(msg);
+    driveMenu.open = true;
+  } finally {
+    busy(false);
+    refreshDriveUi();
+  }
+};
+
 exportWorkspace.onclick = async () => {
   if (editorBusy || !workingPhoto) return;
   busy(true);
+  let downloaded = false;
   try {
     const draft = await workspaceOutput();
     const blob = draft.cutoutActive ? draft.cutout : draft.photo;
     const extension = {'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/avif':'avif'}[blob.type];
     await downloadEdit(blob,blob.name || 'foto-editada'+(extension ? '.'+extension : ''));
-  } catch (error) { workspaceStatus.textContent = 'No se pudo descargar. '+error.message; }
-  finally { busy(false); syncWorkspaceView(); }
+    downloaded = true;
+    if (driveController && hasAppliedCatalogMesh() && driveController.getConfig().autoUploadOnMeshDownload !== false) {
+      if (driveController.isSignedIn()) {
+        try {
+          const cleanBlob = cleanDesignBeforeMesh;
+          if (cleanBlob) {
+            await runDriveUpload({
+              blob: cleanBlob,
+              meshNumber: activeMeshNumber,
+              cleanOfMesh: true,
+              skipIfDuplicate: true,
+              prefix: 'Descargado',
+            });
+          } else {
+            workspaceStatus.textContent = 'Descargado · No se encontró la versión sin malla para subir.';
+          }
+        } catch (driveError) {
+          const msg = 'Descargado. No se pudo subir a Drive: ' + (driveError?.message || String(driveError));
+          workspaceStatus.textContent = msg;
+          setDriveStatus(msg);
+        }
+      } else if (driveController.getConfig().clientId) {
+        workspaceStatus.textContent = 'Descargado. Iniciá sesión en Drive para subir sin malla automáticamente.';
+      }
+    }
+  } catch (error) {
+    workspaceStatus.textContent = (downloaded ? 'Descargado. ' : 'No se pudo descargar. ') + error.message;
+  } finally {
+    busy(false);
+    syncWorkspaceView();
+  }
 };
+refreshDriveUi();
 selectWorkspaceTool('frame');
 </script>
 <script type="module" src="./object-selector.js?v=15"></script>

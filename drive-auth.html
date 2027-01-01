@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Conectar Google Drive · Agarsito</title>
+<style>
+  :root{color-scheme:dark light}
+  body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:20px;box-sizing:border-box;font:15px/1.45 system-ui,-apple-system,sans-serif;background:#111815;color:#eef3ef}
+  .card{width:min(380px,100%);padding:22px 20px;border-radius:14px;background:#1a2621;border:1px solid #2d3e37;box-shadow:0 12px 32px rgba(0,0,0,.35);text-align:center}
+  h1{margin:0 0 8px;font-size:1.15rem}
+  p{margin:0 0 14px;color:#c9d6cf;font-size:.9rem;overflow-wrap:anywhere}
+  p.ok{color:#8ce2b3}
+  p.err{color:#ffb4ab}
+  button{padding:.65rem 1.1rem;border:0;border-radius:9px;background:#2e6f54;color:#fff;font:600 .9rem system-ui;cursor:pointer}
+</style>
+<div class="card">
+  <h1 id="title">Google Drive · Agarsito</h1>
+  <p id="message">Preparando inicio de sesión con Google…</p>
+  <button id="close-btn" type="button" hidden>Cerrar pestaña</button>
+</div>
+<script>
+(() => {
+  const CHANNEL_NAME = 'agarsito-drive-auth';
+  const BRIDGE_KEY = 'agarsito.drive.authBridge';
+  const STATE_KEY = 'agarsito.drive.oauthState';
+  const DEFAULT_SCOPE = 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email';
+  const titleEl = document.getElementById('title');
+  const messageEl = document.getElementById('message');
+  const closeBtn = document.getElementById('close-btn');
+
+  closeBtn.onclick = () => window.close();
+
+  function show(title, text, cls) {
+    titleEl.textContent = title;
+    messageEl.textContent = text;
+    messageEl.className = cls || '';
+    closeBtn.hidden = false;
+  }
+
+  function emit(payload) {
+    try {
+      const ch = new BroadcastChannel(CHANNEL_NAME);
+      ch.postMessage(payload);
+      ch.close();
+    } catch {}
+    try {
+      localStorage.setItem(BRIDGE_KEY, JSON.stringify(payload));
+    } catch {}
+  }
+
+  const rawHash = location.hash ? location.hash.slice(1) : '';
+  if (rawHash) {
+    const params = new URLSearchParams(rawHash);
+    const accessToken = params.get('access_token') || '';
+    const expiresIn = params.get('expires_in') || '';
+    const scope = params.get('scope') || '';
+    const state = params.get('state') || '';
+    const error = params.get('error') || '';
+    const errorDescription = params.get('error_description') || '';
+
+    // Clear fragment immediately so the access token never lingers in browser history.
+    try { history.replaceState(null, '', location.pathname); } catch {}
+
+    let expectedState = '';
+    try {
+      expectedState = sessionStorage.getItem(STATE_KEY) || '';
+      sessionStorage.removeItem(STATE_KEY);
+    } catch {}
+
+    if (error || !accessToken || !expectedState || state !== expectedState) {
+      const reason = errorDescription || error || (state !== expectedState ? 'La verificación de seguridad (state) no coincide.' : 'No se recibió el token de acceso.');
+      emit({ type: CHANNEL_NAME, ok: false, state, error: reason, ts: Date.now() });
+      show('No se pudo conectar', reason, 'err');
+      return;
+    }
+
+    const expiresAt = Date.now() + Math.max(60, Number(expiresIn) || 3600) * 1000;
+    (async () => {
+      let email = '';
+      try {
+        const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+          headers: { Authorization: 'Bearer ' + accessToken },
+        });
+        if (res.ok) {
+          const info = await res.json();
+          email = info?.email || '';
+        }
+      } catch {}
+
+      emit({
+        type: CHANNEL_NAME,
+        ok: true,
+        state,
+        accessToken,
+        expiresAt,
+        scope,
+        email,
+        ts: Date.now(),
+      });
+      show(
+        'Sesión iniciada correctamente',
+        email ? 'Conectado como ' + email + '. Volviendo al editor…' : 'Ya podés volver a Agarsito.',
+        'ok',
+      );
+      setTimeout(() => {
+        try { window.close(); } catch {}
+      }, 250);
+    })();
+    return;
+  }
+
+  const query = new URLSearchParams(location.search);
+  const clientId = (query.get('client_id') || '').trim();
+  const state = (query.get('state') || '').trim();
+  const scope = (query.get('scope') || '').trim() || DEFAULT_SCOPE;
+  const loginHint = (query.get('login_hint') || '').trim();
+
+  if (!clientId || !state) {
+    show('Faltan datos de conexión', 'Abrí el inicio de sesión desde el botón Drive en Agarsito.', 'err');
+    return;
+  }
+
+  try {
+    sessionStorage.setItem(STATE_KEY, state);
+  } catch {
+    show('Almacenamiento bloqueado', 'Habilitá el almacenamiento temporal de esta pestaña para iniciar sesión.', 'err');
+    return;
+  }
+
+  const redirectUri = location.origin + location.pathname;
+  const authParams = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    response_type: 'token',
+    scope,
+    include_granted_scopes: 'true',
+    prompt: 'select_account',
+    state,
+  });
+  if (loginHint) authParams.set('login_hint', loginHint);
+  location.replace('https://accounts.google.com/o/oauth2/v2/auth?' + authParams.toString());
+})();
+</script>
+</html>
